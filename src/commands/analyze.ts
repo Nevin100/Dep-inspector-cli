@@ -11,25 +11,66 @@ import { getPackageFullInfo, detectBreaking } from "../utils/version.js";
 import { analyzeWithAI } from "../utils/ai.js";
 import { failIfBreached } from "../utils/exit.js";
 
-// Extract vulnerabilities from audit output
-function extractVulnerabilities(audit: any) {
-  const map: Record<string, string> = {};
+// A vulnerability entry, keyed by `name@installedVersion` (D9: the old map
+// was keyed by name only, so two installed versions of one package
+// collapsed into a single entry).
+export interface VulnEntry {
+  severity: string;
+  version: string;
+}
+
+// Extract vulnerabilities from audit output, one entry per installed version.
+export function extractVulnerabilities(audit: any, tree: any): Record<string, VulnEntry> {
+  const map: Record<string, VulnEntry> = {};
   const vulns = audit.vulnerabilities || {};
   for (const pkg in vulns) {
-    map[pkg] = vulns[pkg].severity;
+    const versions = findInstalledVersions(tree, pkg);
+    if (versions.length === 0) versions.push("unknown");
+    for (const v of versions) {
+      map[`${pkg}@${v}`] = { severity: vulns[pkg].severity, version: v };
+    }
   }
   return map;
 }
 
-// Find version in full tree recursively
-function findVersion(node: any, target: string): string | null {
-  if (!node.dependencies) return null;
+// All installed versions of a package anywhere in the tree.
+export function findInstalledVersions(node: any, target: string, out = new Set<string>()): string[] {
+  if (!node?.dependencies) return [...out];
   for (const dep in node.dependencies) {
-    if (dep === target) return node.dependencies[dep].version;
-    const found = findVersion(node.dependencies[dep], target);
-    if (found) return found;
+    const child = node.dependencies[dep];
+    if (dep === target && child?.version) out.add(child.version);
+    findInstalledVersions(child, target, out);
+  }
+  return [...out];
+}
+
+function subtreeContains(node: any, target: string): boolean {
+  if (!node?.dependencies) return false;
+  for (const dep in node.dependencies) {
+    if (dep === target) return true;
+    if (subtreeContains(node.dependencies[dep], target)) return true;
+  }
+  return false;
+}
+
+// The direct dependency through which a transitive package is pulled in,
+// or null when the package itself is direct / not found.
+export function findDirectParent(node: any, target: string): string | null {
+  if (!node?.dependencies) return null;
+  for (const dep in node.dependencies) {
+    if (dep === target) return null; // direct dependency itself
+    if (subtreeContains(node.dependencies[dep], target)) return dep;
   }
   return null;
+}
+
+// D9: never suggest `npm install <transitive>@latest` — bumping a transitive
+// dep directly can push a major bump past its parent's range. Upgrade the
+// direct parent instead (or run npm audit fix).
+export function buildFixSuggestion(pkg: string, direct: boolean, parent: string | null): string {
+  if (direct) return `npm install ${pkg}@latest`;
+  if (parent) return `upgrade direct parent ${parent} (npm install ${parent}@latest) or run npm audit fix`;
+  return `npm audit fix`;
 }
 
 // Print dependency chain
@@ -93,24 +134,40 @@ export async function analyzeProject(options?: AnalyzeOptions): Promise<boolean>
 
   spinner.stop();
 
-  const vulnMap = extractVulnerabilities(audit);
+  const vulnMap = extractVulnerabilities(audit, tree);
+
+  // printTree looks findings up by bare package name — keep a name-keyed
+  // map with the worst severity per name for the tree markers.
+  const SEV_RANK: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+  const vulnByName: Record<string, string> = {};
+  for (const key of Object.keys(vulnMap)) {
+    const entry = vulnMap[key]!;
+    const name = key.slice(0, key.lastIndexOf("@"));
+    const prev = vulnByName[name];
+    if (prev === undefined || (SEV_RANK[entry.severity] ?? 9) < (SEV_RANK[prev] ?? 9)) {
+      vulnByName[name] = entry.severity;
+    }
+  }
+  const vulnSeverities = Object.values(vulnMap).map((v) => v.severity);
 
   // JSON output mode
   if (options?.json) {
     const jsonOutput: any = {
       name: tree.name,
       version: tree.version,
-      vulnerabilities: vulnMap,
+      vulnerabilities: vulnByName,
       packages: {} as Record<string, any>,
     };
 
-    for (const pkg in vulnMap) {
-      const current = findVersion(tree, pkg) || "unknown";
+    for (const key of Object.keys(vulnMap)) {
+      const entry = vulnMap[key]!;
+      const pkg = key.slice(0, key.lastIndexOf("@"));
+      const current = entry.version;
       const info = getPackageFullInfo(pkg);
       const breaking = detectBreaking(current, info.version);
 
-      jsonOutput.packages[pkg] = {
-        severity: vulnMap[pkg],
+      jsonOutput.packages[key] = {
+        severity: entry.severity,
         current,
         latest: info.version,
         breaking,
@@ -123,12 +180,12 @@ export async function analyzeProject(options?: AnalyzeOptions): Promise<boolean>
     }
 
     console.log(JSON.stringify(jsonOutput, null, 2));
-    return failIfBreached(Object.values(vulnMap), options ?? {});
+    return failIfBreached(vulnSeverities, options ?? {});
   }
 
   // Normal output mode
   console.log(chalk.blue.bold("\n🌳 Dependency Tree\n"));
-  await printTree(tree, "", true, "root", vulnMap, [], 0, options?.depth);
+  await printTree(tree, "", true, "root", vulnByName, [], 0, options?.depth);
 
   console.log(chalk.red.bold("\n  ⚠️  Vulnerability Analysis\n"));
 
@@ -139,9 +196,11 @@ export async function analyzeProject(options?: AnalyzeOptions): Promise<boolean>
 
   let aiInput = "";
 
-  for (const pkg in vulnMap) {
-    const severity = vulnMap[pkg];
-    const current = findVersion(tree, pkg) || "unknown";
+  for (const key of Object.keys(vulnMap)) {
+    const entry = vulnMap[key]!;
+    const pkg = key.slice(0, key.lastIndexOf("@"));
+    const severity = entry.severity;
+    const current = entry.version;
 
     // Single npm view call per package (version + info together)
     const info = getPackageFullInfo(pkg);
@@ -192,13 +251,16 @@ export async function analyzeProject(options?: AnalyzeOptions): Promise<boolean>
 
   // Fix suggestions
   console.log(chalk.green.bold("\n💡 Fix Suggestions\n"));
-  for (const pkg in vulnMap) {
+  for (const key of Object.keys(vulnMap)) {
+    const pkg = key.slice(0, key.lastIndexOf("@"));
+    const direct = tree.dependencies !== undefined && pkg in tree.dependencies;
+    const parent = direct ? null : findDirectParent(tree, pkg);
     console.log(
-      `  → ${chalk.yellow(pkg)}: ${chalk.cyan(`npm install ${pkg}@latest`)}`,
+      `  → ${chalk.yellow(key)}: ${chalk.cyan(buildFixSuggestion(pkg, direct, parent))}`,
     );
   }
 
   console.log(chalk.gray("\n✨ Analysis Complete\n"));
 
-  return failIfBreached(Object.values(vulnMap), options ?? {});
+  return failIfBreached(vulnSeverities, options ?? {});
 }

@@ -1,47 +1,120 @@
-import { execSync } from "child_process";
+import { spawnSync } from "child_process";
 import chalk from "chalk";
 
-const KNOWN_SAFE_PORTS = [22, 80, 443, 3000, 3001, 4000, 5000, 8080, 8443];
 const SUSPICIOUS_PORTS = [21, 23, 25, 445, 1433, 3306, 5432, 6379, 27017]; // ftp, telnet, smtp, smb, mssql, mysql, pg, redis, mongo
 
+export interface ParsedPort {
+  port: number;
+  host: string;
+  exposed: boolean;
+  process: string;
+}
+
+// Warning text for a suspicious port that is bound to a wildcard address.
+// Loopback-bound databases are fine and produce no warning.
+export function portWarning(port: number, exposed: boolean): string | undefined {
+  if (SUSPICIOUS_PORTS.includes(port) && exposed) {
+    return `Port ${port} is publicly exposed — restrict to localhost`;
+  }
+  return undefined;
+}
+
+function splitHostPort(token: string): { host: string; port: number } | null {
+  const m = token.match(/^(.*):(\d+)$/);
+  if (!m) return null;
+  const host = (m[1] ?? "").replace(/^\[|\]$/g, "");
+  const port = parseInt(m[2] ?? "0", 10);
+  if (!host || !port) return null;
+  return { host, port };
+}
+
+function isWildcardHost(host: string): boolean {
+  return host === "0.0.0.0" || host === "*" || host === "::";
+}
+
+// Parse one socket-listing line from `ss`, Linux `netstat -tulnp`,
+// or Windows `netstat -ano`. Returns null for headers / unparsable lines.
+//
+// D5: exposure is decided from the LOCAL address column only. The old code
+// used line.includes("0.0.0.0"), which is true for every IPv4 `ss` line
+// because the PEER column is always 0.0.0.0:* — so a DB bound to
+// 127.0.0.1 was wrongly reported as publicly exposed.
+export function parsePortLine(line: string): ParsedPort | null {
+  const tokens = line.trim().split(/\s+/);
+  if (tokens.length < 2) return null;
+  const proto = (tokens[0] ?? "").toLowerCase();
+  if (!["tcp", "tcp6", "udp", "udp6"].includes(proto)) return null;
+
+  let localToken: string | undefined;
+  let process = "unknown";
+
+  const stateToken = tokens[3] ?? "";
+  const isWindowsState =
+    /^(LISTENING|ESTABLISHED|TIME_WAIT|CLOSE_WAIT|SYN_SENT|SYN_RECEIVED|LAST_ACK|FIN_WAIT_1|FIN_WAIT_2|CLOSING|CLOSED)$/.test(
+      stateToken
+    );
+
+  if (isWindowsState) {
+    // Windows netstat -ano (TCP): Proto LocalAddress ForeignAddress State PID
+    localToken = tokens[1];
+    process = tokens[4] ?? "unknown";
+  } else if (tokens.length === 4 && /^\d+$/.test(tokens[3] ?? "") && proto.startsWith("udp")) {
+    // Windows netstat -ano (UDP): Proto LocalAddress ForeignAddress PID
+    localToken = tokens[1];
+    process = tokens[3] ?? "unknown";
+  } else if (/^\d+$/.test(tokens[1] ?? "")) {
+    // Linux netstat -tulnp: Proto Recv-Q Send-Q LocalAddress ForeignAddress State PID/Program
+    localToken = tokens[3];
+    process = tokens[tokens.length - 1] ?? "unknown";
+  } else {
+    // ss: Netid State Recv-Q Send-Q LocalAddress:Port PeerAddress:Port [Process]
+    localToken = tokens[4];
+    process = tokens[tokens.length - 1] ?? "unknown";
+  }
+
+  if (!localToken) return null;
+  const hp = splitHostPort(localToken);
+  if (!hp) return null;
+  return { port: hp.port, host: hp.host, exposed: isWildcardHost(hp.host), process };
+}
+
+export function parsePortsOutput(output: string): ParsedPort[] {
+  const byPort = new Map<number, ParsedPort>();
+  for (const line of output.split("\n")) {
+    const parsed = parsePortLine(line);
+    if (!parsed) continue;
+    const existing = byPort.get(parsed.port);
+    // TCP/UDP or v4/v6 duplicates: keep the first, unless a later line
+    // shows the same port exposed on a wildcard address.
+    if (!existing || (!existing.exposed && parsed.exposed)) {
+      byPort.set(parsed.port, parsed);
+    }
+  }
+  return [...byPort.values()];
+}
+
+// Argument arrays only — no shell, no string-built commands.
+function readSocketList(): string {
+  if (process.platform === "win32") {
+    const r = spawnSync("netstat", ["-ano"], { encoding: "utf-8", timeout: 10000 });
+    return r.status === 0 ? r.stdout : "";
+  }
+  const ss = spawnSync("ss", ["-tulnp"], { encoding: "utf-8", timeout: 10000 });
+  if (ss.status === 0 && ss.stdout) return ss.stdout;
+  const ns = spawnSync("netstat", ["-tulnp"], { encoding: "utf-8", timeout: 10000 });
+  return ns.status === 0 ? ns.stdout : "";
+}
+
 export async function scanPorts(options: { json?: boolean }) {
-  let output = "";
-  try {
-    const isWindows = process.platform === "win32";
-    output = isWindows
-      ? execSync("netstat -ano", { encoding: "utf-8" })
-      : execSync("ss -tulnp 2>/dev/null || netstat -tulnp 2>/dev/null", {
-          encoding: "utf-8",
-        });
-  } catch {
-    console.log(chalk.yellow("⚠️  Could not read port info"));
-    return;
-  }
-
-  const lines = output
-    .split("\n")
-    .filter((l) => l.includes("LISTEN") || l.includes("0.0.0.0"));
-  const openPorts: { port: number; process: string; warning?: string }[] = [];
-  const seen = new Set<number>();
-
-  for (const line of lines) {
-    const portMatch = line.match(/:(\d+)\s/);
-    if (!portMatch) continue;
-    const port = parseInt(portMatch[1] ?? "0");
-    if (seen.has(port)) continue; // TCP/UDP ya v4/v6 duplicate hatao
-    seen.add(port);
-
-    const isExposed = line.includes("0.0.0.0") || line.includes("*:");
-    const isSuspicious = SUSPICIOUS_PORTS.includes(port) && isExposed;
-
-    const entry: { port: number; process: string; warning?: string } = {
-      port,
-      process: line.split(/\s+/).pop() ?? "unknown",
+  const ports = parsePortsOutput(readSocketList());
+  const openPorts = ports.map((p) => {
+    const warning = portWarning(p.port, p.exposed);
+    return {
+      port: p.port,
+      process: p.process,
+      ...(warning ? { warning } : {}),
     };
-    if (isSuspicious)
-      entry.warning = `Port ${port} is publicly exposed — restrict to localhost`;
-    openPorts.push(entry);
-  }
+  });
 
   if (options.json) {
     console.log(JSON.stringify({ openPorts }, null, 2));

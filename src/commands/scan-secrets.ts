@@ -23,6 +23,8 @@ const SECRET_PATTERNS: { name: string; pattern: RegExp; severity: "HIGH" | "MEDI
 
 const IGNORE_DIRS = ["node_modules", ".git", "dist", ".next", "build", "coverage"];
 const SCAN_EXTENSIONS = [".ts", ".js", ".tsx", ".jsx", ".env", ".json", ".yaml", ".yml", ".sh"];
+// D11: never read a file larger than this into memory.
+export const MAX_FILE_BYTES = 1_048_576; // 1 MB
 
 interface Finding {
   file: string;
@@ -32,8 +34,9 @@ interface Finding {
   preview: string;
 }
 
-function shouldIgnore(filePath: string): boolean {
-  return IGNORE_DIRS.some((dir) => filePath.includes(`/${dir}/`));
+// D11: split on the platform separator instead of assuming "/".
+export function shouldIgnore(filePath: string): boolean {
+  return filePath.split(path.sep).some((seg) => IGNORE_DIRS.includes(seg));
 }
 
 function isEnvFile(filePath: string): boolean {
@@ -50,10 +53,16 @@ function isTrackedByGit(filePath: string): boolean {
   return r.status === 0;
 }
 
-// Never print a full secret to the terminal / CI logs
-function redact(line: string): string {
-  const t = line.trim().slice(0, 80);
-  return t.length > 12 ? t.slice(0, 8) + "…[redacted]" : t;
+// Never print a full secret to the terminal / CI logs.
+// D10: mask the MATCHED span (not the first 8 chars of the line — a line
+// starting with the key used to leak 8 characters of it). At most the
+// first 4 characters of the matched value are shown; they are always the
+// key/prefix (AKIA, gsk_, ghp_, sk_live_, …), never secret material.
+export function redact(line: string, pattern: RegExp): string {
+  const m = pattern.exec(line);
+  if (!m || m[0].length === 0) return "[redacted]";
+  const masked = m[0].slice(0, 4) + "…[redacted]";
+  return line.replace(m[0], masked).slice(0, 80);
 }
 
 function checkEnvInGitignore(targetDir: string): void {
@@ -71,7 +80,7 @@ function checkEnvInGitignore(targetDir: string): void {
   }
 }
 
-function scanFile(filePath: string): Finding[] {
+export function scanFile(filePath: string): Finding[] {
   const findings: Finding[] = [];
   const ext = path.extname(filePath);
   if (!SCAN_EXTENSIONS.includes(ext) && !isEnvFile(filePath)) return findings;
@@ -88,12 +97,24 @@ function scanFile(filePath: string): Finding[] {
     });
   }
 
-  let lines: string[];
+  // D11: size cap + binary skip — never read a huge or binary file fully.
+  let stat: fs.Stats;
   try {
-    lines = fs.readFileSync(filePath, "utf-8").split("\n");
+    stat = fs.statSync(filePath);
   } catch {
     return findings;
   }
+  if (stat.size > MAX_FILE_BYTES) return findings;
+
+  let content: string;
+  try {
+    content = fs.readFileSync(filePath, "utf-8");
+  } catch {
+    return findings;
+  }
+  if (content.slice(0, 8192).includes("\0")) return findings; // binary
+
+  const lines = content.split("\n");
 
   lines.forEach((line, idx) => {
     for (const { name, pattern, severity } of SECRET_PATTERNS) {
@@ -103,7 +124,7 @@ function scanFile(filePath: string): Finding[] {
           line: idx + 1,
           pattern: name,
           severity,
-          preview: redact(line),
+          preview: redact(line, pattern),
         });
         break;
       }

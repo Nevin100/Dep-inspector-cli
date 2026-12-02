@@ -5,7 +5,7 @@
 [![npm version](https://img.shields.io/npm/v/dep-inspector-cli)](https://www.npmjs.com/package/dep-inspector-cli)
 [![npm downloads](https://img.shields.io/npm/dw/dep-inspector-cli)](https://www.npmjs.com/package/dep-inspector-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-blue)](https://www.typescriptlang.org/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/Nevin100/Dep-inspector-cli/pulls)
 
 ---
@@ -15,6 +15,9 @@
 Version 2 transforms `dep-inspector` from a dependency analyzer into a full **DevOps security toolkit** — covering secrets, Docker, CI/CD pipelines, ports, and logging. All features work **without any API key**. AI insights are optional.
 
 - **v2.2.1** — `--fail-on high|medium|low` exit codes on every finding-based command.
+- **v2.2.2 (unreleased)** — test harness, defect fixes (`scan:all --fail-on`, ports, CI secrets, redaction), Node.js >= 20.
+
+> Baseline mode is coming in v2.3.0 — it is not in this release.
 
 ---
 
@@ -70,32 +73,11 @@ dep-inspector scan:ports                 # Check open ports
 dep-inspector scan:logs                  # Logger health check
 
 dep-inspector scan:all                   # Full DevOps scan
-dep-inspector scan:all --report          # + saves HTML report
 dep-inspector scan:all --json            # + JSON output
 dep-inspector scan:all --ai              # + AI summary (optional)
 
 dep-inspector scan:all --fail-on high    # Exit code 1 only on HIGH findings
 ```
-
-### Baseline mode (for legacy repos)
-
-200 old findings shouldn't block CI adoption. Bless the current state once, then fail only on new findings:
-
-```bash
-# Bless all current findings as "known" (creates .dep-inspector-baseline.json)
-dep-inspector scan:all --update-baseline
-
-# From now on, only NEW findings fail the build
-dep-inspector scan:all --baseline
-
-# Custom baseline file location
-dep-inspector scan:all --baseline --baseline-file ./config/baseline.json
-```
-
-- Works on `analyze`, `scan:secrets`, `scan:docker`, `scan:ci`, `scan:all`
-- One shared `.dep-inspector-baseline.json`, fingerprints namespaced per scanner
-- `--baseline-file <path>` for a custom location
-- Fingerprints use relative paths and include the installed version for deps — works across laptop and CI, and re-reports a package after you upgrade it
 
 ---
 
@@ -126,6 +108,8 @@ dep-inspector scan:all --baseline --baseline-file ./config/baseline.json
 ### `scan:ci`
 
 - Hardcoded secrets in workflow YAML
+- Jobs missing `permissions:` (least-privilege)
+- Script injection via `${{ github.event.* }}` / `github.head_ref` in `run:`
 - Deprecated `::set-output` command
 - `pull_request_target` + `actions/checkout` (privilege escalation risk)
 - Actions pinned to `@main` / `@latest` instead of a version
@@ -156,9 +140,9 @@ dep-inspector scan:secrets --json > secrets-report.json
 dep-inspector scan:all --json > full-report.json
 ```
 
-JSON includes `baselineSuppressed` counts when baseline mode is on.
-
 Severity levels: `HIGH` · `MEDIUM` · `LOW`
+
+> Note: `scan:all --json` currently prints one JSON block per scanner, not a single JSON object — parse it per block. A single-object output lands in v2.3.0.
 
 ### Exit codes
 
@@ -219,27 +203,10 @@ jobs:
           path: "*.json"
 ```
 
-First time on a legacy repo? Bless the baseline once and commit it:
-
-```bash
-dep-inspector scan:all --update-baseline
-git add .dep-inspector-baseline.json
-git commit -m "chore: bless existing findings baseline"
-```
-
 **Fail build on HIGH severity secrets:**
 
 ```bash
-dep-inspector scan:secrets --json | node -e "
-  let d = '';
-  process.stdin.on('data', c => d += c);
-  process.stdin.on('end', () => {
-    const { findings } = JSON.parse(d);
-    const high = findings.filter(f => f.severity === 'HIGH').length;
-    if (high > 0) { console.error(high + ' HIGH severity secrets found. Failing build.'); process.exit(1); }
-    console.log('No HIGH severity secrets found.');
-  });
-"
+dep-inspector scan:secrets --fail-on high
 ```
 
 ---
@@ -262,17 +229,24 @@ dep-inspector/
 │       ├── ai.ts                  # optional Groq integration
 │       ├── audit.ts               # npm audit wrapper
 │       ├── deps.ts                # npm ls wrapper
+│       ├── exit.ts                # --fail-on threshold logic & exit codes
 │       ├── tree.ts                # tree printer
 │       └── version.ts             # semver comparison
+├── tests/
+│   ├── fixtures/                  # clean-project, leaky-project (fake keys only), docker-bad, workflows-bad
+│   └── *.test.ts                  # vitest regression tests
+├── .github/workflows/ci.yml       # Node 20 + 22, ubuntu + windows
 ├── package.json
-└── tsconfig.json
+├── tsconfig.json
+├── vitest.config.ts
+└── CHANGELOG.md
 ```
 
 ---
 
 ## Requirements
 
-- Node.js >= 16
+- Node.js >= 20
 - npm in PATH
 - `GROQ_API_KEY` — only needed for `--ai` flag
 
@@ -286,6 +260,8 @@ dep-inspector/
 - **Ora** — terminal spinners
 - **Groq SDK** — optional AI layer (direct, no LangChain dependency)
 - **Semver** — version comparison
+- **YAML** — GitHub Actions workflow parsing
+- **Vitest** — tests (dev only)
 
 ---
 

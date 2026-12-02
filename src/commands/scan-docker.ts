@@ -7,7 +7,7 @@ interface DockerIssue {
   message: string;
 }
 
-function analyzeDockerfile(content: string): DockerIssue[] {
+export function analyzeDockerfile(content: string): DockerIssue[] {
   const issues: DockerIssue[] = [];
   const lines = content.split("\n");
 
