@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "child_process";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { Ajv } from "ajv";
 
@@ -10,8 +11,36 @@ import { Ajv } from "ajv";
 // JSON document per scanner plus a banner).
 
 const CLI = path.resolve(process.cwd(), "dist", "index.js");
-const CLEAN = path.resolve(process.cwd(), "tests/fixtures/clean-project");
-const LEAKY = path.resolve(process.cwd(), "tests/fixtures/leaky-project");
+// Fixtures are scanned from a throwaway copy in os.tmpdir(), NOT from the
+// repo checkout: scan:secrets flags a .env file tracked by git
+// (env-committed-to-git, HIGH), and the fixture .env files ARE tracked
+// since the 0b85fd4 force-add — running in-repo made the clean fixture
+// report 1 HIGH and the leaky fixture 5. In tmp they are untracked, so
+// the counts are the intended ones. Same pattern as baseline.test.ts.
+const FIXTURE_CLEAN = path.resolve(process.cwd(), "tests/fixtures/clean-project");
+const FIXTURE_LEAKY = path.resolve(process.cwd(), "tests/fixtures/leaky-project");
+let CLEAN = FIXTURE_CLEAN;
+let LEAKY = FIXTURE_LEAKY;
+
+const tmpDirs: string[] = [];
+function mkTmp(): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "dep-inspector-test-"));
+  tmpDirs.push(d);
+  return d;
+}
+function copyFixture(src: string): string {
+  const d = mkTmp();
+  fs.cpSync(src, d, { recursive: true });
+  return d;
+}
+
+beforeEach(() => {
+  CLEAN = copyFixture(FIXTURE_CLEAN);
+  LEAKY = copyFixture(FIXTURE_LEAKY);
+});
+afterEach(() => {
+  for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
 const SCHEMA = JSON.parse(
   fs.readFileSync(path.resolve(process.cwd(), "docs/json-schema-v1.json"), "utf-8")
 ) as Record<string, unknown>;
