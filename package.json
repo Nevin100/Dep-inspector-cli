@@ -1,6 +1,6 @@
 {
   "name": "dep-inspector-cli",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "DevOps-grade dependency, security & infrastructure scanner for Node.js projects",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -50,6 +50,7 @@
   "devDependencies": {
     "@types/node": "^25.6.0",
     "@types/semver": "^7.7.1",
+    "ajv": "^8.20.0",
     "ts-node": "^10.9.2",
     "typescript": "^6.0.2",
     "vitest": "^4.1.12"

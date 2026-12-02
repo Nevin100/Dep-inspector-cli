@@ -1,0 +1,106 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:ci on ci-clean is unchanged > ci-clean 1`] = `
+"
+⚙️  CI/CD Pipeline Analysis
+
+✅ All workflows look good!
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:ci on ci-leaky is unchanged > ci-leaky 1`] = `
+"
+⚙️  CI/CD Pipeline Analysis
+
+[HIGH] deploy.yml: Hardcoded secret in jobs.deploy.steps[1].env (key 'password') — use \${{ secrets.X }}
+[HIGH] deploy.yml: Script injection: \${{ github.event.* }} / github.head_ref in run: at jobs.deploy.steps[1].run — pass values via env: instead
+[MEDIUM] deploy.yml: Job 'deploy' has no permissions: — set least-privilege permissions
+[MEDIUM] deploy.yml: Actions using @main/@master/@latest — pin to a specific commit SHA or version
+[LOW] deploy.yml: No caching configured — builds will be slow (add actions/cache for node_modules)
+[LOW] deploy.yml: No timeout-minutes set — stuck jobs can run indefinitely
+
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:docker on docker-clean is unchanged > docker-clean 1`] = `
+"
+🐳 Docker Analysis
+
+✅ Dockerfile looks good!
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:docker on docker-leaky is unchanged > docker-leaky 1`] = `
+"
+🐳 Docker Analysis
+
+[HIGH] No non-root USER defined — container runs as root
+[MEDIUM] No HEALTHCHECK instruction — Docker can't auto-restart unhealthy containers
+[MEDIUM] Using ':latest' tag — not reproducible, pin a specific version
+[LOW] .dockerignore missing — may include node_modules or .env in image
+[LOW] 'npm install' without --omit=dev — devDependencies included in image
+[LOW] Single-stage build — consider multi-stage to reduce image size
+
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:logs on logs-clean is unchanged > logs-clean 1`] = `
+"
+📋 Logger Health Check
+
+⚠️  No logger found (winston/morgan/pino) — console.log is not production-grade
+
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:logs on logs-leaky is unchanged > logs-leaky 1`] = `
+"
+📋 Logger Health Check
+
+⚠️  No logger found (winston/morgan/pino) — console.log is not production-grade
+
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:secrets on secrets-clean is unchanged > secrets-clean 1`] = `
+"
+🔐 Secrets Scanner
+
+✅ .env is gitignored
+✅ No secrets detected!
+
+"
+`;
+
+exports[`terminal output snapshots (v2.2.2 baseline) > scan:secrets on secrets-leaky is unchanged > secrets-leaky 1`] = `
+"
+🔐 Secrets Scanner
+
+[HIGH] .env is NOT in .gitignore — risk of secret exposure in git
+❌ 4 HIGH  ⚠️  0 MEDIUM
+
+[HIGH] Database URL
+  File : .env:2
+  Code : DATABASE_URL=mong…[redacted]localhost:27017/app
+
+[HIGH] AWS Access Key
+  File : src/config.js:3
+  Code : const AWS_KEY = "AKIA…[redacted]";
+
+[HIGH] GitHub Token
+  File : src/config.js:4
+  Code : const GITHUB_TOKEN = "ghp_…[redacted]";
+
+[HIGH] JWT Secret hardcoded
+  File : src/config.js:5
+  Code : const JWT_…[redacted]";
+
+
+"
+`;
