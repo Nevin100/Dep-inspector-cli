@@ -148,8 +148,16 @@ describe("scanSecrets end-to-end on a temp tree", () => {
     expect(leaksSecret(output, FAKE_AWS_KEY)).toBe(false);
     expect(leaksSecret(output, FAKE_GH_TOKEN)).toBe(false);
     expect(leaksSecret(output, "k7f2q9x4zm8p1w3r6t9v2c5")).toBe(false);
-    const parsed = JSON.parse(logs[0]!) as { total: number };
-    expect(parsed.total).toBe(3);
+    const parsed = JSON.parse(logs[0]!) as {
+      schemaVersion: number;
+      summary: { high: number; medium: number; low: number };
+      results: { findings: unknown[] }[];
+    };
+    // Schema v1 (Phase 2): the old {total} shape is replaced by
+    // schemaVersion + summary + per-scanner results.
+    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.summary.high).toBe(3);
+    expect(parsed.results[0]!.findings).toHaveLength(3);
   });
 
   it("does not follow a symlink out of the scanned tree (loophole C)", async () => {
@@ -169,7 +177,15 @@ describe("scanSecrets end-to-end on a temp tree", () => {
       logs.push(args.map(String).join(" "));
     });
     await scanSecrets({ dir, json: true });
-    const parsed = JSON.parse(logs[0]!) as { total: number };
-    expect(parsed.total).toBe(0);
+    const parsed = JSON.parse(logs[0]!) as {
+      schemaVersion: number;
+      summary: { high: number; medium: number; low: number };
+      results: { findings: unknown[] }[];
+    };
+    // Schema v1 (Phase 2): the old {total} shape is replaced by
+    // schemaVersion + summary + per-scanner results.
+    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.summary.high).toBe(0);
+    expect(parsed.results[0]!.findings).toHaveLength(0);
   });
 });

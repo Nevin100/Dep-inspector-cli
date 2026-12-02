@@ -22,7 +22,7 @@
     "nodejs"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "dev": "ts-node src/index.ts",
     "pretest": "npm run build",
     "test": "vitest run",
@@ -48,7 +48,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^25.6.0",
+    "@types/node": "^25.9.12",
     "@types/semver": "^7.7.1",
     "ajv": "^8.20.0",
     "ts-node": "^10.9.2",

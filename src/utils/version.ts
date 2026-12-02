@@ -1,5 +1,5 @@
 import semver from "semver";
-import { spawn, spawnSync } from "child_process";
+import { spawnNpm, spawnNpmSync } from "./npm.js";
 
 const versionCache = new Map<string, string>();
 export interface PackageInfo {
@@ -14,7 +14,7 @@ const infoCache = new Map<string, PackageInfo>();
 
 function npmView(args: string[]): string | null {
   try {
-    const r = spawnSync("npm", ["view", ...args], {
+    const r = spawnNpmSync(["view", ...args], {
       encoding: "utf-8",
       timeout: 5000,
     });
@@ -33,7 +33,7 @@ export function getLatestVersion(pkg: string): string {
 
 function npmViewAsync(args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    const child = spawn("npm", ["view", ...args], { timeout: 8000 });
+    const child = spawnNpm(["view", ...args], { timeout: 8000 });
     let out = "";
     child.stdout.on("data", (d) => {
       out += d.toString();

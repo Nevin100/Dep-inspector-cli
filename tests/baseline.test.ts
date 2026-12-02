@@ -373,15 +373,18 @@ describe("CLI: baseline mode (P3 gate)", () => {
     const fps = computeFingerprints(findings);
     const entries: Record<string, BaselineEntry> = {};
     for (const h of high) {
-      entries[fps.get(h)!] = {
+      // exactOptionalPropertyTypes: file/line must be omitted when
+      // undefined, not assigned as undefined.
+      const entry: BaselineEntry = {
         scanner: "secrets",
         ruleId: h.ruleId,
         severity: "HIGH",
-        file: h.file,
-        line: h.line,
         blessedAt: "2026-12-01",
         reviewBy: "2027-05-30",
       };
+      if (h.file !== undefined) entry.file = h.file;
+      if (h.line !== undefined) entry.line = h.line;
+      entries[fps.get(h)!] = entry;
     }
     fs.writeFileSync(
       path.join(dir, ".dep-inspector-baseline.json"),
@@ -415,15 +418,18 @@ describe("CLI: baseline mode (P3 gate)", () => {
     const fps = computeFingerprints(findings);
     const entries: Record<string, BaselineEntry> = {};
     for (const fnd of findings) {
-      entries[fps.get(fnd)!] = {
+      // exactOptionalPropertyTypes: file/line must be omitted when
+      // undefined, not assigned as undefined.
+      const entry: BaselineEntry = {
         scanner: "docker",
         ruleId: fnd.ruleId,
         severity: fnd.severity,
-        file: fnd.file,
-        line: fnd.line,
         blessedAt: "2026-10-01",
         reviewBy: "2026-11-01", // long past
       };
+      if (fnd.file !== undefined) entry.file = fnd.file;
+      if (fnd.line !== undefined) entry.line = fnd.line;
+      entries[fps.get(fnd)!] = entry;
     }
     fs.writeFileSync(
       path.join(dir, ".dep-inspector-baseline.json"),
@@ -442,15 +448,18 @@ describe("CLI: baseline mode (P3 gate)", () => {
     const inFiveDays = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
     const entries: Record<string, BaselineEntry> = {};
     for (const fnd of findings) {
-      entries[fps.get(fnd)!] = {
+      // exactOptionalPropertyTypes: file/line must be omitted when
+      // undefined, not assigned as undefined.
+      const entry: BaselineEntry = {
         scanner: "docker",
         ruleId: fnd.ruleId,
         severity: fnd.severity,
-        file: fnd.file,
-        line: fnd.line,
         blessedAt: "2026-12-01",
         reviewBy: inFiveDays,
       };
+      if (fnd.file !== undefined) entry.file = fnd.file;
+      if (fnd.line !== undefined) entry.line = fnd.line;
+      entries[fps.get(fnd)!] = entry;
     }
     fs.writeFileSync(
       path.join(dir, ".dep-inspector-baseline.json"),

@@ -1,7 +1,9 @@
 import Groq from "groq-sdk";
 import { config } from "dotenv";
 
-config();
+// quiet: dotenv v17 prints a rotating "tip" line to stdout on every load —
+// that breaks JSON.parse on --json output in any directory with a .env file.
+config({ quiet: true });
 
 const cache = new Map<string, string>();
 
@@ -27,7 +29,9 @@ Respond in this format:
 `;
 
     const res = await client.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
+      // llama-3.3-70b-versatile was deprecated by Groq on 2026-06-17 and shut
+      // down for free/dev tiers on 2026-08-16. Groq's recommended replacement.
+      model: "openai/gpt-oss-120b",
       messages: [{ role: "user", content: prompt }],
       max_tokens: 500,
       temperature: 0.3,

@@ -11,22 +11,37 @@ const PKG = JSON.parse(
 ) as { engines?: { node?: string }; dependencies?: Record<string, string> };
 
 describe("readme accuracy (D1/D3)", () => {
-  it("does not document --report (dropped, never implemented)", () => {
-    expect(README).not.toContain("--report");
+  it("does not document --report as a usable feature (dropped, never implemented)", () => {
+    // --report may ONLY appear in the "Not in this release" list, never
+    // as a flag a user could run.
+    expect(README).not.toContain("dep-inspector scan:all --report");
+    expect(README.match(/--report/g)?.length).toBe(1);
+    expect(README).toMatch(/Not in this release[\s\S]*HTML `--report`/);
   });
 
-  it("does not document baseline flags (coming in v2.3.0)", () => {
-    expect(README).not.toContain("--update-baseline");
-    expect(README).not.toContain("--baseline");
-    expect(README).not.toContain("baselineSuppressed");
+  it("documents the baseline flags (shipped in v2.3.0)", () => {
+    expect(README).toContain("--update-baseline");
+    expect(README).toContain("--baseline");
+    expect(README).toContain("baselineSuppressed");
   });
 
-  it("says baseline mode is coming in v2.3.0, not shipped", () => {
-    expect(README).toMatch(/Baseline mode is coming in v2\.3\.0/);
+  it("says baseline mode is new in v2.3.0", () => {
+    expect(README).toMatch(/Baseline mode and SARIF output are new in v2\.3\.0/);
   });
 
   it("documents --fail-on for scan:all", () => {
     expect(README).toContain("scan:all --fail-on high");
+  });
+
+  it("documents --format sarif and the upload-sarif snippet", () => {
+    expect(README).toContain("--format sarif");
+    expect(README).toContain("github/codeql-action/upload-sarif");
+  });
+
+  it("states plainly what is not in this release", () => {
+    expect(README).toContain("Not in this release");
+    expect(README).toContain("MCP server");
+    expect(README).toContain("HTML `--report`");
   });
 });
 

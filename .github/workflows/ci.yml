@@ -6,9 +6,14 @@ on:
   pull_request:
     branches: [Main]
 
+# Least privilege (also clears the tool's own ci-missing-permissions finding).
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -22,3 +27,23 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  # Loophole H: the tool scans its own repo and the job fails on HIGH.
+  # scan:secrets is scoped to src/ because tests/fixtures deliberately
+  # contains planted fake secrets for the test suite — scanning them would
+  # be a false positive by design. analyze audits the real dependencies
+  # (in CI the registry is reachable, unlike this sandbox).
+  self-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node dist/index.js analyze --fail-on high
+      - run: node dist/index.js scan:secrets --dir src --fail-on high
+      - run: node dist/index.js scan:ci --fail-on high

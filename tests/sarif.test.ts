@@ -3,7 +3,7 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import Ajv from "ajv";
+import { Ajv } from "ajv";
 import { computeFingerprints } from "../src/core/baseline.js";
 import type { Finding } from "../src/core/types.js";
 

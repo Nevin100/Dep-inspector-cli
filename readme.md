@@ -15,9 +15,13 @@
 Version 2 transforms `dep-inspector` from a dependency analyzer into a full **DevOps security toolkit** — covering secrets, Docker, CI/CD pipelines, ports, and logging. All features work **without any API key**. AI insights are optional.
 
 - **v2.2.1** — `--fail-on high|medium|low` exit codes on every finding-based command.
-- **v2.2.2 (unreleased)** — test harness, defect fixes (`scan:all --fail-on`, ports, CI secrets, redaction), Node.js >= 20.
+- **v2.3.0** — Shared finding model + JSON schema v1, baseline mode, SARIF
+  output, security hardening (loopholes A–E, G, H, L). Includes the
+  unreleased v2.2.2 fixes (test harness, `scan:all --fail-on`, ports, CI
+  secrets, redaction) and Node.js >= 20.
 
-> Baseline mode is coming in v2.3.0 — it is not in this release.
+> Baseline mode and SARIF output are new in v2.3.0 — see
+> [Baseline mode](#baseline-mode) and [SARIF output](#sarif-output).
 
 ---
 
@@ -108,13 +112,13 @@ dep-inspector scan:all --fail-on high    # Exit code 1 only on HIGH findings
 ### `scan:ci`
 
 - Hardcoded secrets in workflow YAML
-- Jobs missing `permissions:` (least-privilege)
-- Script injection via `${{ github.event.* }}` / `github.head_ref` in `run:`
 - Deprecated `::set-output` command
 - `pull_request_target` + `actions/checkout` (privilege escalation risk)
 - Actions pinned to `@main` / `@latest` instead of a version
 - Missing dependency cache
 - No `timeout-minutes` (stuck jobs)
+- Jobs missing `permissions:` (least-privilege)
+- Script injection via `${{ github.event.* }}` / `github.head_ref` in `run:`
 
 ### `scan:ports`
 
@@ -133,16 +137,17 @@ dep-inspector scan:all --fail-on high    # Exit code 1 only on HIGH findings
 
 ## Output
 
-All commands support `--json` for machine-readable output:
+All commands support `--json` for machine-readable output (schema v1,
+see `docs/json-schema-v1.md`), and `--format sarif` for SARIF 2.1.0
+(see [SARIF output](#sarif-output)):
 
 ```bash
 dep-inspector scan:secrets --json > secrets-report.json
 dep-inspector scan:all --json > full-report.json
+dep-inspector scan:all --format sarif > results.sarif
 ```
 
 Severity levels: `HIGH` · `MEDIUM` · `LOW`
-
-> Note: `scan:all --json` currently prints one JSON block per scanner, not a single JSON object — parse it per block. A single-object output lands in v2.3.0.
 
 ### Exit codes
 
@@ -151,6 +156,84 @@ Severity levels: `HIGH` · `MEDIUM` · `LOW`
 | 0 | Clean (or only below-threshold findings) |
 | 1 | Findings at/above `--fail-on` threshold |
 | 2 | Invalid `--fail-on` level |
+| 3 | The scan itself could not run (e.g. `npm ls` / `npm audit` failed) |
+
+---
+
+## Baseline mode
+
+Already-triaged findings can be **baselined** — accepted for now, hidden from
+output until they expire. Works on `analyze`, `scan:secrets`, `scan:docker`,
+`scan:ci` and `scan:all` (not `scan:ports` / `scan:logs`).
+
+```bash
+# Bless the current findings (writes .dep-inspector-baseline.json)
+dep-inspector scan:all --update-baseline
+
+# Enforce it: baselined findings are hidden, everything else still fails the build
+dep-inspector scan:all --baseline --fail-on high
+
+# Show everything, baseline ignored
+dep-inspector scan:all --baseline --strict
+
+# Use a different file (may live outside the project)
+dep-inspector scan:secrets --baseline-file ./shared/baseline.json
+```
+
+How it works:
+
+- The baseline file is `.dep-inspector-baseline.json` in the project root
+  (keys sorted, 2-space indent — commit it to git). Each entry stores the
+  finding's fingerprint, rule, severity, file, line, `blessedAt` and
+  `reviewBy` dates. **Secret content is never stored** — not even a hash of it.
+- Fingerprints are `sha256(scanner + rule + file + discriminator)`: the
+  discriminator is `name@installedVersion` for dependencies, the occurrence
+  index of that rule in that file for secrets, empty for Docker/CI. Moving a
+  finding to another file, or upgrading a baselined package, reports it as
+  new.
+- **HIGH secrets are never baselined.** `--update-baseline` refuses them with
+  a message, and a hand-edited baseline entry for one has no effect.
+- Entries expire by severity: HIGH 30 days, MEDIUM 90 days, LOW 180 days.
+  The tool warns when an entry expires within 14 days, and reports the
+  finding again with the note `baseline expired` after its `reviewBy` date.
+- `--update-baseline` merges: entries still present keep their `blessedAt`,
+  missing entries are removed, new entries get fresh dates.
+- The suppressed count is reported in terminal output and in JSON as
+  `summary.baselineSuppressed` (see `docs/json-schema-v1.md`).
+
+---
+
+## SARIF output
+
+Every finding-producing command accepts `--format sarif` and prints a
+single SARIF 2.1.0 log to stdout (HIGH → error, MEDIUM → warning,
+LOW → note). Upload it to GitHub code scanning with
+`github/codeql-action/upload-sarif`:
+
+```yaml
+- name: Scan
+  run: npx dep-inspector-cli scan:all --format sarif > results.sarif
+
+- name: Upload SARIF
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: results.sarif
+```
+
+Alerts then appear in the repository's Security tab. Each result carries
+`partialFingerprints` from the baseline fingerprint, so the same finding
+has the same identity in SARIF and in `.dep-inspector-baseline.json`.
+Baselined findings are omitted from the SARIF output; the suppressed
+count is in the run's `properties.baselineSuppressed`.
+
+---
+
+## Not in this release
+
+Plainly, v2.3.0 does **not** include: MCP server, package-manager
+adapters (pnpm/yarn/bun), `score`, CycloneDX SBOM, `scan:supply`,
+`scan:repo`, `scan:env`, watch mode, HTML `--report`, TUI, or a
+pre-commit hook. Those are later releases (see Roadmap).
 
 ---
 
@@ -216,30 +299,47 @@ dep-inspector scan:secrets --fail-on high
 ```
 dep-inspector/
 ├── src/
-│   ├── index.ts                   # CLI entry — all commands registered here
-│   ├── commands/
+│   ├── index.ts                   # thin entry — all wiring lives in cli/
+│   ├── cli/
+│   │   ├── index.ts               # commander setup (only place that exits)
+│   │   ├── exit.ts                # exit codes, --fail-on, --format parsing
+│   │   └── version.ts             # version, read from package.json
+│   ├── commands/                  # thin adapters: core → renderers
 │   │   ├── analyze.ts             # v1 dependency analysis
 │   │   ├── scan-secrets.ts        # secrets & key scanner
 │   │   ├── scan-docker.ts         # Dockerfile analysis
 │   │   ├── scan-ci.ts             # GitHub Actions linter
 │   │   ├── scan-ports.ts          # port monitor
 │   │   ├── scan-logs.ts           # logger health check
-│   │   └── scan-all.ts            # full scan orchestrator
+│   │   ├── scan-all.ts            # full scan orchestrator
+│   │   └── baseline-flow.ts       # --baseline / --update-baseline wiring
+│   ├── core/                      # pure scanners — no console, no exit
+│   │   ├── types.ts               # Finding, ScanResult, limits
+│   │   ├── rules.ts               # rule registry (stable ruleIds)
+│   │   ├── sanitize.ts            # control-char stripping
+│   │   ├── baseline.ts            # fingerprints, expiry, merge
+│   │   └── scanners/              # secrets, docker, ci, ports, logs, deps
+│   ├── render/
+│   │   ├── terminal.ts            # terminal output (v2.2.2 look)
+│   │   ├── json.ts                # JSON schema v1
+│   │   └── sarif.ts               # SARIF 2.1.0
 │   └── utils/
 │       ├── ai.ts                  # optional Groq integration
-│       ├── audit.ts               # npm audit wrapper
-│       ├── deps.ts                # npm ls wrapper
-│       ├── exit.ts                # --fail-on threshold logic & exit codes
+│       ├── audit.ts               # npm audit wrapper (spawnSync args)
+│       ├── deps.ts                # npm ls wrapper (spawnSync args)
 │       ├── tree.ts                # tree printer
 │       └── version.ts             # semver comparison
+├── docs/
+│   ├── json-schema-v1.md          # JSON output schema, human-readable
+│   └── json-schema-v1.json        # JSON output schema, machine-readable
 ├── tests/
-│   ├── fixtures/                  # clean-project, leaky-project (fake keys only), docker-bad, workflows-bad
+│   ├── fixtures/                  # clean-project, leaky-project (fake keys only),
+│   │                              # docker-bad, workflows-bad, sarif-schema-2.1.0.json
 │   └── *.test.ts                  # vitest regression tests
-├── .github/workflows/ci.yml       # Node 20 + 22, ubuntu + windows
+├── .github/workflows/ci.yml       # Node 20 + 22, ubuntu + windows; self-scan job
+├── CHANGELOG.md
 ├── package.json
-├── tsconfig.json
-├── vitest.config.ts
-└── CHANGELOG.md
+└── tsconfig.json
 ```
 
 ---
@@ -267,7 +367,7 @@ dep-inspector/
 
 ## Roadmap
 
-- [ ] `--format sarif` — findings straight into GitHub's Security tab
+- [x] `--format sarif` — findings straight into GitHub's Security tab
 - [ ] `scan:supply` — preinstall/postinstall hook audit across node_modules (supply-chain)
 - [ ] `score <package>` — dependency trust score before you `npm install`
 - [ ] SBOM export (CycloneDX)

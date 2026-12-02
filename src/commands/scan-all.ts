@@ -1,43 +1,122 @@
-import { scanSecrets } from "./scan-secrets.js";
-import { scanDocker }  from "./scan-docker.js";
-import { scanCI }      from "./scan-ci.js";
-import { scanPorts }   from "./scan-ports.js";
-import { scanLogs }    from "./scan-logs.js";
-import { analyzeProject } from "./analyze.js";
-import { parseFailOn } from "../utils/exit.js";
-import chalk from "chalk";
+import ora from "ora";
+import { runDeps } from "../core/scanners/deps.js";
+import { runSecrets } from "../core/scanners/secrets.js";
+import { runDocker } from "../core/scanners/docker.js";
+import { runCI } from "../core/scanners/ci.js";
+import { runPorts } from "../core/scanners/ports.js";
+import { runLogs } from "../core/scanners/logs.js";
+import { makeContext, breachedThreshold } from "../core/types.js";
+import { rule } from "../core/rules.js";
+import { parseFailOn, resolveFormat } from "../cli/exit.js";
+import type { CommandOutcome } from "../cli/exit.js";
+import { VERSION } from "../cli/version.js";
+import { buildJsonReport, renderJson } from "../render/json.js";
+import { buildSarifReport, renderSarif } from "../render/sarif.js";
+import {
+  printScanAllBanner,
+  renderScanAllSections,
+  printScanAllComplete,
+  printFailingLine,
+  printBaselineNote,
+} from "../render/terminal.js";
+import {
+  runBaselineFlow,
+  printBaselineMessages,
+  baselineDisplayPath,
+} from "./baseline-flow.js";
 
-// D2: --fail-on used to be accepted by the CLI and then silently dropped —
-// scanAll never forwarded it, so `scan:all --fail-on high` never failed.
-// Now every finding-based scanner gets failOn with exitOnFail:false, the
-// breaches are collected, and the process exits exactly once at the end.
-export async function scanAll(options: { ai?: boolean; json?: boolean; failOn?: string }) {
+// D2/D4: the old scan:all accepted --fail-on and silently dropped it, and
+// printed one JSON document per scanner plus a banner in --json mode.
+// Now every scanner runs through the shared core, the results are rendered
+// exactly once (one JSON object), and the process exits exactly once at
+// the end, from the CLI layer.
+export async function scanAll(options: {
+  ai?: boolean;
+  json?: boolean;
+  format?: string;
+  failOn?: string;
+  updateBaseline?: boolean;
+  baseline?: boolean;
+  baselineFile?: string;
+  strict?: boolean;
+}): Promise<CommandOutcome> {
   // Exits 2 on an invalid level, before any scanning starts.
-  parseFailOn(options.failOn);
+  const failOn = parseFailOn(options.failOn);
+  const format = resolveFormat(options);
+  const ctx = makeContext(process.cwd());
 
-  console.log(chalk.bold.magenta("\n🚀 dep-inspector v2 — Full DevOps Scan\n"));
-  console.log(chalk.gray("─".repeat(50)));
+  if (format === "terminal") printScanAllBanner();
 
-  const jsonOpt = options.json ? { json: true as const } : {};
-  const aiOpt   = options.ai   ? { ai: true as const }   : {};
-  const failOpt = options.failOn
-    ? { failOn: options.failOn, exitOnFail: false as const }
-    : {};
+  const spinner = ora("🔍 Analyzing dependencies...").start();
+  const deps = await runDeps(ctx);
+  spinner.stop();
 
-  let breached = false;
-  breached = (await analyzeProject({ ai: false, ...jsonOpt, depth: 2, ...failOpt })) || breached;
-  breached = (await scanSecrets({ dir: ".", ...jsonOpt, ...aiOpt, ...failOpt })) || breached;
-  breached = (await scanDocker({ file: "Dockerfile", ...jsonOpt, ...failOpt })) || breached;
-  breached = (await scanCI({ dir: ".github/workflows", ...jsonOpt, ...failOpt })) || breached;
-  await scanPorts({ ...jsonOpt });
-  await scanLogs({ ...jsonOpt });
+  const secrets = await runSecrets(ctx, { dir: "." });
+  const docker = await runDocker(ctx, { file: "Dockerfile" });
+  const ci = await runCI(ctx, { dir: ".github/workflows" });
+  const ports = await runPorts(ctx);
+  const logs = await runLogs(ctx);
 
-  console.log(chalk.bold.magenta("\n✅ Full scan complete.\n"));
+  const results = [deps, secrets, docker, ci, ports, logs];
+  const bl = runBaselineFlow(ctx.cwd, results, {
+    updateBaseline: options.updateBaseline,
+    baseline: options.baseline,
+    baselineFile: options.baselineFile,
+    strict: options.strict,
+  });
+  const visibleResults = bl.results;
+  const visibleSecrets = visibleResults.find((r) => r.scanner === "secrets") ?? secrets;
+  const breached = breachedThreshold(visibleResults, failOn);
+  // A failed dependency scan means the scan itself could not run (exit 3).
+  // A missing Dockerfile / workflows dir is a normal skip, not an error.
+  const errored = deps.skipped !== undefined;
 
-  if (breached) {
-    if (!options.json) {
-      console.log(chalk.red("\n❌ Failing: findings at or above --fail-on threshold"));
-    }
-    process.exit(1);
+  if (format === "sarif") {
+    renderSarif(
+      buildSarifReport({
+        version: VERSION,
+        results: visibleResults,
+        baselineSuppressed: bl.suppressed,
+      })
+    );
+    printBaselineMessages(bl, true);
+    return { breached, errored };
   }
+
+  if (format === "json") {
+    renderJson(
+      buildJsonReport({
+        version: VERSION,
+        command: "scan:all",
+        results: visibleResults,
+        exitCode: errored ? 3 : breached ? 1 : 0,
+        baselineSuppressed: bl.suppressed,
+      })
+    );
+    printBaselineMessages(bl, true);
+    return { breached, errored };
+  }
+
+  let aiSummary: string | undefined;
+  let aiSkipped = false;
+  if (options.ai && visibleSecrets.findings.length > 0) {
+    const key = process.env["GROQ_API_KEY"];
+    if (!key) {
+      aiSkipped = true;
+    } else {
+      const { analyzeWithAI } = await import("../utils/ai.js");
+      aiSummary = await analyzeWithAI(
+        visibleSecrets.findings
+          .map((f) => `${rule(f.ruleId).title} in ${f.file ?? ""}:${f.line ?? ""}`)
+          .join("\n")
+      );
+    }
+  }
+
+  await renderScanAllSections(visibleResults, { depth: 2, aiSummary, aiSkipped });
+  printScanAllComplete();
+  printBaselineNote(bl.suppressed, bl.warnings, baselineDisplayPath(bl));
+  printBaselineMessages(bl, false);
+  if (breached) printFailingLine();
+  return { breached, errored };
 }

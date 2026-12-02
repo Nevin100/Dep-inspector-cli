@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
-import Ajv from "ajv";
+import { Ajv } from "ajv";
 
 // Phase 2 gate: real --json output from the built CLI must validate against
 // docs/json-schema-v1.json, parse as ONE JSON object, and never leak a
@@ -134,9 +134,17 @@ describe("json schema v1", () => {
     // configured, so scan:logs still reports its MEDIUM no-logger finding
     // (v2.2.2 behavior, unchanged).
     expect(parsed.summary.high).toBe(0);
-    expect(parsed.summary.medium).toBe(1);
     expect(parsed.summary.low).toBe(0);
     expect(parsed.exitCode).toBe(0);
+    // The exact MEDIUM total is machine-dependent: scan:ports reads live
+    // listening sockets, not the fixture — e.g. Windows always has SMB
+    // (445) on 0.0.0.0. So assert the count only over the fixture-scoped
+    // scanners: exactly the one logs no-logger MEDIUM.
+    const fixtureMedium = parsed.results
+      .filter((x) => x.scanner !== "ports")
+      .flatMap((x) => x.findings)
+      .filter((f) => f.severity === "MEDIUM").length;
+    expect(fixtureMedium).toBe(1);
   });
 
   it("scan:all --json --fail-on high exits 1 and reports exitCode 1", () => {

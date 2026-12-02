@@ -33,7 +33,7 @@ function runCli(args: string[], cwd: string) {
 
 afterEach(() => {
   for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
-});
+}, 120_000);
 
 function collectTsFiles(dir: string): string[] {
   const out: string[] = [];
@@ -163,6 +163,10 @@ describe("loophole D — huge files", () => {
 
 describe("loophole E — ANSI / log injection", () => {
   it("a file named with an ESC sequence renders as inert text", () => {
+    // Windows forbids control characters (0x00–0x1F) in filenames, so the
+    // hostile file cannot even be created there — skip, same pattern as
+    // the symlink test in tests/secrets.test.ts.
+    if (process.platform === "win32") return;
     const dir = mkTmp();
     const hostile = "bad\x1b[31m.js";
     fs.writeFileSync(path.join(dir, hostile), `const K = "${FAKE_AWS_KEY}";\n`);
@@ -188,7 +192,10 @@ describe("loophole L — unbounded work", () => {
       const r = runCli(["scan:secrets"], dir);
       const ms = Date.now() - started;
       expect(r.status).toBe(0);
-      expect(ms).toBeLessThan(30_000);
+      // The point is the 20,000-file cap + note, not raw speed: on Windows,
+      // Defender intercepts every file read, so the same scan takes ~1 min.
+      const BUDGET_MS = process.platform === "win32" ? 120_000 : 30_000;
+      expect(ms).toBeLessThan(BUDGET_MS);
       expect(r.stdout).toMatch(/Scan truncated at the file limit \(20000 files\)/);
     }
   );

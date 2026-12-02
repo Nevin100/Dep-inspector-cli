@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { getLatestVersion, getLatestVersionAsync } from "./version.js";
+import { sanitize } from "../core/sanitize.js";
 
 type VulnerabilityMap = Record<string, string>;
 
@@ -57,7 +58,9 @@ export async function printTree(
   const isOutdated = latest !== version && latest !== "unknown";
   const vuln: string | undefined = vulnerabilities[pkgName];
 
-  let label = `${pkgName}@${version}`;
+  // Loophole E: package names come from the project's own files — sanitize
+  // before printing so a crafted name cannot inject ANSI escapes.
+  let label = `${sanitize(pkgName)}@${sanitize(version)}`;
 
   if (isOutdated && pkgName !== "root") {
     label += chalk.yellow(` (latest: ${latest})`);

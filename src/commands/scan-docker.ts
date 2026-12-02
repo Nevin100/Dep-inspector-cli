@@ -1,86 +1,84 @@
 import fs from "fs";
-import chalk from "chalk";
-import { failIfBreached } from "../utils/exit.js";
+import { analyzeDockerfile as analyzeDockerfileCore, runDocker } from "../core/scanners/docker.js";
+import { makeContext, breachedThreshold } from "../core/types.js";
+import { parseFailOn, resolveFormat } from "../cli/exit.js";
+import type { CommandOutcome } from "../cli/exit.js";
+import { VERSION } from "../cli/version.js";
+import { buildJsonReport, renderJson } from "../render/json.js";
+import { buildSarifReport, renderSarif } from "../render/sarif.js";
+import {
+  renderDockerTerminal,
+  printFailingLine,
+  printBaselineNote,
+} from "../render/terminal.js";
+import {
+  runBaselineFlow,
+  printBaselineMessages,
+  baselineDisplayPath,
+} from "./baseline-flow.js";
 
-interface DockerIssue {
-  severity: "HIGH" | "MEDIUM" | "LOW";
-  message: string;
+// The core analyzer takes the .dockerignore presence explicitly; this
+// wrapper keeps the old one-argument call shape (check against the cwd,
+// as v2.2.2 did).
+export function analyzeDockerfile(content: string) {
+  return analyzeDockerfileCore(content, {
+    dockerignoreExists: fs.existsSync(".dockerignore"),
+  });
 }
 
-export function analyzeDockerfile(content: string): DockerIssue[] {
-  const issues: DockerIssue[] = [];
-  const lines = content.split("\n");
+export async function scanDocker(options: {
+  file: string;
+  json?: boolean;
+  format?: string;
+  failOn?: string;
+  exitOnFail?: boolean;
+  updateBaseline?: boolean;
+  baseline?: boolean;
+  baselineFile?: string;
+  strict?: boolean;
+}): Promise<CommandOutcome> {
+  const failOn = parseFailOn(options.failOn);
+  const format = resolveFormat(options);
+  const ctx = makeContext(process.cwd());
+  const result = await runDocker(ctx, { file: options.file });
+  const bl = runBaselineFlow(ctx.cwd, [result], {
+    updateBaseline: options.updateBaseline,
+    baseline: options.baseline,
+    baselineFile: options.baselineFile,
+    strict: options.strict,
+  });
+  const visible = bl.results[0]!;
+  const breached = breachedThreshold([visible], failOn);
 
-  // 1. Running as root
-  const hasUser = lines.some((l) => l.trim().startsWith("USER ") && !l.includes("root"));
-  if (!hasUser) issues.push({ severity: "HIGH", message: "No non-root USER defined — container runs as root" });
-
-  // 2. HEALTHCHECK missing
-  if (!content.includes("HEALTHCHECK")) {
-    issues.push({ severity: "MEDIUM", message: "No HEALTHCHECK instruction — Docker can't auto-restart unhealthy containers" });
+  if (format === "sarif") {
+    renderSarif(
+      buildSarifReport({
+        version: VERSION,
+        results: bl.results,
+        baselineSuppressed: bl.suppressed,
+      })
+    );
+    printBaselineMessages(bl, true);
+    return { breached, errored: false };
   }
 
-  // 3. latest tag usage
-  if (/FROM\s+\S+:latest/i.test(content)) {
-    issues.push({ severity: "MEDIUM", message: "Using ':latest' tag — not reproducible, pin a specific version" });
+  if (format === "json") {
+    renderJson(
+      buildJsonReport({
+        version: VERSION,
+        command: "scan:docker",
+        results: bl.results,
+        exitCode: breached ? 1 : 0,
+        baselineSuppressed: bl.suppressed,
+      })
+    );
+    printBaselineMessages(bl, true);
+    return { breached, errored: false };
   }
 
-  // 4. Secrets in ENV/ARG
-  const secretPattern = /(?:ENV|ARG)\s+(?:PASSWORD|SECRET|KEY|TOKEN|API_KEY)\s*=/i;
-  if (secretPattern.test(content)) {
-    issues.push({ severity: "HIGH", message: "Sensitive variable (PASSWORD/SECRET/KEY) hardcoded in ENV/ARG" });
-  }
-
-  // 5. No .dockerignore warning (check file exists)
-  if (!fs.existsSync(".dockerignore")) {
-    issues.push({ severity: "LOW", message: ".dockerignore missing — may include node_modules or .env in image" });
-  }
-
-  // 6. npm install without --omit=dev in production
-  if (content.includes("npm install") && !content.includes("--omit=dev") && !content.includes("--only=production")) {
-    issues.push({ severity: "LOW", message: "'npm install' without --omit=dev — devDependencies included in image" });
-  }
-
-  // 7. Multi-stage — good practice check
-  const fromCount = (content.match(/^FROM\s/gim) ?? []).length;
-  if (fromCount === 1) {
-    issues.push({ severity: "LOW", message: "Single-stage build — consider multi-stage to reduce image size" });
-  }
-
-  return issues;
-}
-
-export async function scanDocker(options: { file: string; json?: boolean; failOn?: string; exitOnFail?: boolean }): Promise<boolean> {
-  if (!fs.existsSync(options.file)) {
-    if (options.json) {
-      console.log(JSON.stringify({ issues: [], total: 0, skipped: "Dockerfile not found" }, null, 2));
-    } else {
-      console.log(chalk.bold.cyan("\n🐳 Docker Analysis\n"));
-      console.log(chalk.yellow(`⚠️  Dockerfile not found at ${options.file} — skipping`));
-    }
-    return false;
-  }
-
-  const content = fs.readFileSync(options.file, "utf-8");
-  const issues = analyzeDockerfile(content);
-
-  if (options.json) {
-    console.log(JSON.stringify({ issues, total: issues.length }, null, 2));
-    return failIfBreached(issues.map((i) => i.severity), options);
-  }
-
-  console.log(chalk.bold.cyan("\n🐳 Docker Analysis\n"));
-
-  if (issues.length === 0) {
-    console.log(chalk.green("✅ Dockerfile looks good!"));
-    return failIfBreached([], options);
-  }
-
-  for (const issue of issues) {
-    const color = issue.severity === "HIGH" ? chalk.red : issue.severity === "MEDIUM" ? chalk.yellow : chalk.gray;
-    console.log(color(`[${issue.severity}] ${issue.message}`));
-  }
-  console.log();
-
-  return failIfBreached(issues.map((i) => i.severity), options);
+  renderDockerTerminal(visible);
+  printBaselineNote(bl.suppressed, bl.warnings, baselineDisplayPath(bl));
+  printBaselineMessages(bl, false);
+  if (breached) printFailingLine();
+  return { breached, errored: false };
 }
