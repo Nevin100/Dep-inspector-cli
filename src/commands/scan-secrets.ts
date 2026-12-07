@@ -1,4 +1,5 @@
 import path from "path";
+import chalk from "chalk";
 import {
   MAX_FILE_BYTES,
   redact,
@@ -6,15 +7,18 @@ import {
   scanFileCore,
   shouldIgnore,
 } from "../core/scanners/secrets.js";
+import { runHistory, validateSince } from "../core/scanners/history.js";
 import { makeContext, breachedThreshold } from "../core/types.js";
+import type { ScanResult } from "../core/types.js";
 import { rule } from "../core/rules.js";
-import { parseFailOn, resolveFormat } from "../cli/exit.js";
+import { parseFailOn, resolveFormat, UsageError } from "../cli/exit.js";
 import type { CommandOutcome } from "../cli/exit.js";
 import { VERSION } from "../cli/version.js";
 import { buildJsonReport, renderJson } from "../render/json.js";
 import { buildSarifReport, renderSarif } from "../render/sarif.js";
 import {
   renderSecretsTerminal,
+  renderHistoryTerminal,
   printFailingLine,
   printBaselineNote,
 } from "../render/terminal.js";
@@ -23,6 +27,13 @@ import {
   printBaselineMessages,
   baselineDisplayPath,
 } from "./baseline-flow.js";
+import {
+  aiAvailable,
+  analyzeWithAI,
+  resolveAiSelection,
+  resolveModelFlag,
+  PROVIDER_KEY_ENV,
+} from "../utils/ai.js";
 
 export { MAX_FILE_BYTES, redact, shouldIgnore };
 
@@ -53,6 +64,9 @@ export async function scanSecrets(options: {
   json?: boolean;
   format?: string;
   ai?: boolean;
+  model?: string | boolean;
+  history?: boolean;
+  since?: string;
   failOn?: string;
   exitOnFail?: boolean;
   updateBaseline?: boolean;
@@ -64,14 +78,35 @@ export async function scanSecrets(options: {
   const format = resolveFormat(options);
   const ctx = makeContext(process.cwd());
   const result = await runSecrets(ctx, { dir: options.dir });
-  const bl = runBaselineFlow(ctx.cwd, [result], {
+
+  // --history: also scan git history. A history scan that cannot run
+  // (not a git repo) fails the command (exit 3); an invalid --since is
+  // a usage error (exit 2).
+  let historyResult: ScanResult | undefined;
+  if (options.history === true) {
+    const sinceError = validateSince(options.since);
+    if (sinceError !== null) throw new UsageError(sinceError);
+    historyResult = await runHistory(ctx, { since: options.since });
+    if (historyResult.skipped !== undefined) {
+      if (historyResult.skipped.startsWith("Invalid --since")) {
+        throw new UsageError(historyResult.skipped);
+      }
+      console.error(chalk.red(historyResult.skipped));
+      return { breached: false, errored: true };
+    }
+  }
+
+  const results = historyResult === undefined ? [result] : [result, historyResult];
+  const bl = runBaselineFlow(ctx.cwd, results, {
     updateBaseline: options.updateBaseline,
     baseline: options.baseline,
     baselineFile: options.baselineFile,
     strict: options.strict,
   });
   const visible = bl.results[0]!;
-  const breached = breachedThreshold([visible], failOn);
+  const visibleHistory =
+    historyResult === undefined ? undefined : bl.results[1]!;
+  const breached = breachedThreshold(bl.results, failOn);
 
   if (format === "sarif") {
     renderSarif(
@@ -101,22 +136,31 @@ export async function scanSecrets(options: {
 
   let aiSummary: string | undefined;
   let aiSkipped = false;
+  let aiSkippedReason: string | undefined;
   if (options.ai && visible.findings.length > 0) {
-    const key = process.env["GROQ_API_KEY"];
-    if (!key) {
-      aiSkipped = true;
-    } else {
-      const { analyzeWithAI } = await import("../utils/ai.js");
+    // --model with no value opens the picker; a string is a provider:model
+    // spec; undefined resolves via env/config/default (see ai.ts).
+    const modelSpec = await resolveModelFlag(options.model);
+    const sel = resolveAiSelection({ model: modelSpec });
+    if (await aiAvailable(sel)) {
       // Previews are already redacted — no raw secrets leave the machine.
       aiSummary = await analyzeWithAI(
         visible.findings
           .map((f) => `${rule(f.ruleId).title} in ${f.file ?? ""}:${f.line ?? ""}`)
-          .join("\n")
+          .join("\n"),
+        { model: modelSpec }
       );
+    } else {
+      aiSkipped = true;
+      aiSkippedReason =
+        sel.provider === "ollama"
+          ? "ℹ️  AI insights skipped — Ollama is not running (start it with 'ollama serve')"
+          : `ℹ️  AI insights skipped — no API key for ${sel.provider} (set ${PROVIDER_KEY_ENV[sel.provider]} or use --model ollama:<model>)`;
     }
   }
 
-  renderSecretsTerminal(visible, { aiSummary, aiSkipped });
+  renderSecretsTerminal(visible, { aiSummary, aiSkipped, aiSkippedReason });
+  if (visibleHistory !== undefined) renderHistoryTerminal(visibleHistory);
   printBaselineNote(bl.suppressed, bl.warnings, baselineDisplayPath(bl));
   printBaselineMessages(bl, false);
   if (breached) printFailingLine();

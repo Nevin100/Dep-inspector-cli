@@ -23,12 +23,13 @@ import {
   printBaselineMessages,
   baselineDisplayPath,
 } from "./baseline-flow.js";
-import { analyzeWithAI } from "../utils/ai.js";
+import { analyzeWithAI, resolveModelFlag } from "../utils/ai.js";
 
 export { buildFixSuggestion, extractVulnerabilities, findDirectParent, findInstalledVersions };
 
 export interface AnalyzeOptions {
   ai?: boolean;
+  model?: string | boolean;
   json?: boolean;
   format?: string;
   depth?: number;
@@ -105,7 +106,12 @@ export async function analyzeProject(options?: AnalyzeOptions): Promise<CommandO
       const meta = (f.meta ?? {}) as Record<string, unknown>;
       aiInput += `\nPackage: ${meta["package"]}\nSeverity: ${f.severity}\nCurrent: ${meta["version"]}\nLatest: ${meta["latest"]}\n`;
     }
-    aiSummary = await analyzeWithAI(aiInput);
+    // --model with no value opens the picker; a string is a
+    // provider:model spec; undefined resolves via env/config/default.
+    // No key / no local model → analyzeWithAI returns the failure note
+    // and the scan still completes (a scan never depends on AI).
+    const modelSpec = await resolveModelFlag(options.model);
+    aiSummary = await analyzeWithAI(aiInput, { model: modelSpec });
   }
 
   await renderDepsTerminal(visible, { depth: options?.depth, aiSummary });

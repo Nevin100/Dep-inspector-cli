@@ -22,8 +22,8 @@ import { UsageError } from "../cli/exit.js";
  *   --strict            show everything — ignore the baseline entirely
  *
  * The baseline is applied BEFORE the --fail-on check: suppressed findings
- * do not fail the build. Only scanners deps/secrets/docker/ci are
- * baselinable; ports/logs findings pass through untouched.
+ * do not fail the build. Only scanners deps/secrets/docker/ci/supply/
+ * history are baselinable; ports/logs findings pass through untouched.
  */
 
 export interface BaselineFlags {
@@ -60,7 +60,7 @@ export function baselineDisplayPath(outcome: BaselineOutcome): string {
   return outcome.displayPath ?? BASELINE_FILENAME;
 }
 
-const BASELINABLE = new Set(["deps", "secrets", "docker", "ci"]);
+const BASELINABLE = new Set(["deps", "secrets", "docker", "ci", "supply", "history"]);
 
 export function runBaselineFlow(
   cwd: string,

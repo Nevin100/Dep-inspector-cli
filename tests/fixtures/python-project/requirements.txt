@@ -1,0 +1,9 @@
+# Pinned packages — these get OSV.dev vulnerability lookups
+requests==2.31.0
+flask==2.0.1
+boto3[extra]==1.28.0
+# Unpinned — listed, but no lookup (no exact version to query)
+django>=4.0
+# Skipped lines: comments, -r includes, direct URLs
+-r other-requirements.txt
+git+https://github.com/example/some-package.git

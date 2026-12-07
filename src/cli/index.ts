@@ -6,6 +6,8 @@ import { scanCI } from "../commands/scan-ci.js";
 import { scanPorts } from "../commands/scan-ports.js";
 import { scanLogs } from "../commands/scan-logs.js";
 import { scanAll } from "../commands/scan-all.js";
+import { runSbom } from "../commands/sbom.js";
+import { scanSupply } from "../commands/scan-supply.js";
 import { UsageError, exitCodeFor } from "./exit.js";
 import type { CommandOutcome } from "./exit.js";
 import { VERSION } from "./version.js";
@@ -50,7 +52,8 @@ function addBaselineOptions(cmd: Command) {
 
 function addAnalyzeOptions(cmd: Command) {
   return addBaselineOptions(cmd)
-    .option("--ai", "Enable AI insights via Groq (optional)")
+    .option("--ai", "Enable AI insights (optional, BYOK)")
+    .option("--model [model]", "AI model as provider:model, e.g. openrouter:claude-sonnet-4.5 (opens a picker when empty)")
     .option("--json", "Output as JSON")
     .option("--depth <number>", "Limit dependency tree depth", parseInt)
     .option("--fail-on <level>", "Exit 1 if findings at/above severity (high|medium|low)")
@@ -72,9 +75,12 @@ program
   .description("Scan for hardcoded secrets, API keys, .env leaks")
   .option("--dir <path>", "Directory to scan", ".")
   .option("--json", "Output as JSON")
-  .option("--ai", "AI-powered explanation (optional, needs GROQ_API_KEY)")
+  .option("--ai", "AI-powered explanation (optional, BYOK)")
+  .option("--model [model]", "AI model as provider:model, e.g. ollama:qwen2.5-coder:7b (opens a picker when empty)")
   .option("--fail-on <level>", "Exit 1 if findings at/above severity (high|medium|low)")
   .option("--format <format>", "Output format: terminal|json|sarif")
+  .option("--history", "Also scan git history for deleted-but-committed secrets")
+  .option("--since <value>", "Bound --history (git --since value, e.g. 90d)")
   .option("--update-baseline", "Bless current findings into .dep-inspector-baseline.json")
   .option("--baseline", "Suppress findings listed in .dep-inspector-baseline.json")
   .option("--baseline-file <path>", "Baseline file to read/write (default .dep-inspector-baseline.json)")
@@ -134,7 +140,8 @@ program
 program
   .command("scan:all")
   .description("Run all scans and generate a full report")
-  .option("--ai", "AI summary (optional)")
+  .option("--ai", "AI summary (optional, BYOK)")
+  .option("--model [model]", "AI model as provider:model (opens a picker when empty)")
   .option("--json", "Output as JSON")
   .option("--fail-on <level>", "Exit 1 if findings at/above severity (high|medium|low)")
   .option("--format <format>", "Output format: terminal|json|sarif")
@@ -144,6 +151,28 @@ program
   .option("--strict", "Show all findings — ignore the baseline")
   .action(async (_opts, cmd) => {
     await run(scanAll(cmd.optsWithGlobals()));
+  });
+
+program
+  .command("sbom")
+  .description("Emit a CycloneDX Software Bill of Materials")
+  .option("--output <path>", "Write the SBOM to a file instead of stdout")
+  .action(async (_opts, cmd) => {
+    await run(runSbom(cmd.optsWithGlobals()));
+  });
+
+program
+  .command("scan:supply")
+  .description("Audit preinstall/postinstall hooks (supply-chain)")
+  .option("--json", "Output as JSON")
+  .option("--fail-on <level>", "Exit 1 if findings at/above severity (high|medium|low)")
+  .option("--format <format>", "Output format: terminal|json|sarif")
+  .option("--update-baseline", "Bless current findings into .dep-inspector-baseline.json")
+  .option("--baseline", "Suppress findings listed in .dep-inspector-baseline.json")
+  .option("--baseline-file <path>", "Baseline file to read/write (default .dep-inspector-baseline.json)")
+  .option("--strict", "Show all findings — ignore the baseline")
+  .action(async (_opts, cmd) => {
+    await run(scanSupply(cmd.optsWithGlobals()));
   });
 
 program.parse();

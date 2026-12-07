@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { getDependencyTree } from "../../utils/deps.js";
 import {
   prefetchVersions,
@@ -5,6 +7,12 @@ import {
 } from "../../utils/tree.js";
 import { runAudit } from "../../utils/audit.js";
 import { getPackageFullInfo, detectBreaking } from "../../utils/version.js";
+import {
+  detectPython,
+  getPythonDependencies,
+  queryOsvPython,
+  type OsvVuln,
+} from "../../ecosystems/python/index.js";
 import type { Finding, ScanContext, ScanResult } from "../types.js";
 import { makeFinding } from "../types.js";
 import { rule } from "../rules.js";
@@ -89,7 +97,152 @@ function suggestTests(pkg: string): string[] {
 
 export async function runDeps(ctx: ScanContext): Promise<ScanResult> {
   const started = Date.now();
+  const hasNpm = fs.existsSync(path.join(ctx.cwd, "package.json"));
+  const python = detectPython(ctx.cwd);
+  const hasPython = python.requirementsTxt || python.pipfileLock;
 
+  if (!hasNpm && !hasPython) {
+    // Same message the npm path used to throw: no dependency files at
+    // all means the scan cannot run (exit 3 in the command layer).
+    return {
+      scanner: "deps",
+      findings: [],
+      skipped: "Failed to get dependency tree. Run 'npm install' first.",
+      durationMs: Date.now() - started,
+    };
+  }
+
+  const findings: Finding[] = [];
+  const notes: string[] = [];
+  const data: Record<string, unknown> = {};
+  // Only a total failure (npm broken AND no Python files) skips the scan.
+  // A broken npm tree next to a healthy requirements.txt still reports
+  // the Python findings, with the npm failure as a note.
+  let npmFailed: string | undefined;
+
+  if (hasNpm) {
+    const npm = await runNpmDeps(ctx);
+    if (npm.skipped !== undefined) {
+      npmFailed = npm.skipped;
+    } else {
+      findings.push(...npm.findings);
+      Object.assign(data, npm.data);
+    }
+  }
+
+  if (hasPython) {
+    const py = await runPythonDeps(ctx);
+    findings.push(...py.findings);
+    notes.push(...py.notes);
+    Object.assign(data, py.data);
+  }
+
+  if (npmFailed !== undefined) {
+    if (findings.length === 0 && !hasPython) {
+      return {
+        scanner: "deps",
+        findings: [],
+        skipped: npmFailed,
+        durationMs: Date.now() - started,
+      };
+    }
+    notes.push(`npm dependency scan failed: ${npmFailed}`);
+  }
+
+  return {
+    scanner: "deps",
+    findings,
+    durationMs: Date.now() - started,
+    ...(notes.length > 0 ? { notes } : {}),
+    // Renderer-only: the tree and the name-keyed severity map the terminal
+    // tree printer needs. Never serialized to JSON/SARIF.
+    data,
+  };
+}
+
+/**
+ * Python dependency scan (v2.4.0): parse requirements.txt / Pipfile.lock,
+ * look the pinned versions up on OSV.dev. OSV failure degrades to a note,
+ * never a failed scan.
+ */
+async function runPythonDeps(ctx: ScanContext): Promise<{
+  findings: Finding[];
+  notes: string[];
+  data: Record<string, unknown>;
+}> {
+  const deps = getPythonDependencies(ctx.cwd);
+  const findings: Finding[] = [];
+  const notes: string[] = [];
+
+  const unpinned = deps.filter((d) => d.version === "unknown").length;
+  if (unpinned > 0) {
+    notes.push(
+      `${unpinned} Python dependenc${unpinned === 1 ? "y" : "ies"} unpinned — pin exact versions for vulnerability lookup`
+    );
+  }
+
+  let vulns = new Map<string, OsvVuln[]>();
+  if (ctx.offline === true) {
+    notes.push("Offline mode — Python vulnerability data skipped");
+  } else {
+    try {
+      vulns = await queryOsvPython(deps);
+    } catch {
+      notes.push("OSV.dev lookup unavailable — Python vulnerability data skipped");
+    }
+  }
+
+  for (const d of deps) {
+    const list = vulns.get(`${d.name}@${d.version}`) ?? [];
+    for (const v of list) {
+      findings.push(
+        makeFinding({
+          ruleId: "dep-vulnerability",
+          scanner: "deps",
+          severity: v.severity,
+          message: `${d.name}@${d.version} has a ${v.severity} severity vulnerability (${v.id})`,
+          fix:
+            v.fixedVersion !== undefined
+              ? `pip install ${d.name}==${v.fixedVersion}`
+              : `Upgrade ${d.name} (pip install ${d.name} --upgrade)`,
+          file: d.source,
+          meta: {
+            package: d.name,
+            version: d.version,
+            latest: "unknown",
+            breaking: false,
+            ecosystem: "pypi",
+            osvId: v.id,
+            fixedVersion: v.fixedVersion ?? null,
+            direct: d.direct,
+          },
+        })
+      );
+    }
+  }
+
+  return {
+    findings,
+    notes,
+    data: {
+      python: true,
+      pythonPackages: deps.map((d) => ({
+        name: d.name,
+        version: d.version,
+        direct: d.direct,
+      })),
+    },
+  };
+}
+
+/** The v2.3.0 npm flow, unchanged: tree + audit + version prefetch. */
+async function runNpmDeps(
+  ctx: ScanContext
+): Promise<{
+  findings: Finding[];
+  data: Record<string, unknown>;
+  skipped?: string;
+}> {
   let tree: any;
   let audit: any;
   try {
@@ -97,10 +250,9 @@ export async function runDeps(ctx: ScanContext): Promise<ScanResult> {
     audit = runAudit(ctx.cwd);
   } catch (err: any) {
     return {
-      scanner: "deps",
       findings: [],
+      data: {},
       skipped: err?.message ?? "Failed to analyze project",
-      durationMs: Date.now() - started,
     };
   }
 
@@ -158,11 +310,7 @@ export async function runDeps(ctx: ScanContext): Promise<ScanResult> {
   }
 
   return {
-    scanner: "deps",
     findings,
-    durationMs: Date.now() - started,
-    // Renderer-only: the tree and the name-keyed severity map the terminal
-    // tree printer needs. Never serialized to JSON/SARIF.
     data: { tree, vulnByName, rootName: tree.name, rootVersion: tree.version },
   };
 }

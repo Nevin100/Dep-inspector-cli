@@ -9,7 +9,8 @@ export type Scanner =
   | "ci"
   | "history"
   | "ports"
-  | "logs";
+  | "logs"
+  | "supply";
 
 /** Lower number = more severe. */
 export const SEVERITY_RANK: Record<Severity, number> = {

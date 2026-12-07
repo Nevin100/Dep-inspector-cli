@@ -14,7 +14,8 @@ import type { Finding, Scanner, Severity } from "./types.js";
  * Fingerprint: sha256(scanner + ruleId + relativePosixPath + discriminator),
  * joined with NUL separators. The discriminator is name@installedVersion
  * for deps, the occurrence index of that rule in that file for secrets,
- * empty for docker/ci. Secret CONTENT is never part of a fingerprint and
+ * the commit hash for history, the script name for supply, empty for
+ * docker/ci. Secret CONTENT is never part of a fingerprint and
  * never stored in the file — only ruleId, severity, file, line and dates.
  *
  * HIGH secrets are NEVER baselined: --update-baseline refuses them, and a
@@ -55,7 +56,9 @@ export interface BaselineFile {
 
 /** A HIGH secret finding — can never be baselined, by any path. */
 export function isHighSecret(f: Finding): boolean {
-  return f.scanner === "secrets" && f.severity === "HIGH";
+  // A HIGH secret in git history is still a HIGH secret: deleting the
+  // line from the current tree does not un-leak it.
+  return (f.scanner === "secrets" || f.scanner === "history") && f.severity === "HIGH";
 }
 
 export function toISODate(d: Date): string {
@@ -74,6 +77,20 @@ export function discriminatorFor(f: Finding, occurrenceIndex: number): string {
     return `${name}@${version}`;
   }
   if (f.scanner === "secrets") return String(occurrenceIndex);
+  if (f.scanner === "history") {
+    // Same secret in two commits is two leaks: the commit hash is the
+    // discriminator, so each commit's finding is baselined separately.
+    const meta = (f.meta ?? {}) as Record<string, unknown>;
+    return typeof meta["commit"] === "string" ? meta["commit"] : "";
+  }
+  if (f.scanner === "supply") {
+    // One package.json can carry several install scripts; the script name
+    // (or package, for the root project) disambiguates them.
+    const meta = (f.meta ?? {}) as Record<string, unknown>;
+    const script = typeof meta["script"] === "string" ? meta["script"] : "";
+    const pkg = typeof meta["package"] === "string" ? meta["package"] : "";
+    return script !== "" ? script : pkg;
+  }
   return ""; // docker, ci
 }
 

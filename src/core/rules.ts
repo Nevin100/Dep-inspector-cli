@@ -176,6 +176,22 @@ export const RULES: Record<string, RuleDef> = {
     fix: "Upgrade the package (see the fix suggestion) or run npm audit fix.",
   },
 
+  // --- supply -------------------------------------------------------------
+  // Install-hook audit (v2.4.0): scripts that run automatically at
+  // install time. A dependency's install script is third-party code
+  // executing on the user's machine — HIGH. The project's own install
+  // script is user-authored, so MEDIUM.
+  "supply-install-script": {
+    title: "Supply: install script in dependency",
+    severity: "HIGH",
+    fix: "Review the script in the dependency's package.json before installing; use npm install --ignore-scripts if you don't need it.",
+  },
+  "supply-root-install-script": {
+    title: "Supply: install script in project",
+    severity: "MEDIUM",
+    fix: "Install scripts run on every install — keep them minimal and reviewable.",
+  },
+
   // --- ports --------------------------------------------------------------
   "port-publicly-exposed": {
     title: "Port publicly exposed",

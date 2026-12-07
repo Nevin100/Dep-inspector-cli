@@ -7,7 +7,9 @@ import { rule } from "../rules.js";
 
 // Secret patterns — no AI needed. Titles and fixes come from the rule
 // registry; the regex is the only scanner-local part.
-const SECRET_PATTERNS: { ruleId: string; pattern: RegExp }[] = [
+// Exported for the history scanner (scan:secrets --history), which runs
+// these exact patterns over git diff lines.
+export const SECRET_PATTERNS: { ruleId: string; pattern: RegExp }[] = [
   { ruleId: "aws-access-key", pattern: /AKIA[0-9A-Z]{16}/ },
   { ruleId: "aws-secret-key", pattern: /aws_secret_access_key\s*=\s*[^\s]{20,}/i },
   { ruleId: "private-key-block", pattern: /-----BEGIN (RSA |EC )?PRIVATE KEY-----/ },
@@ -22,6 +24,23 @@ const SECRET_PATTERNS: { ruleId: string; pattern: RegExp }[] = [
   { ruleId: "generic-password", pattern: /password\s*[:=]\s*['"][^'"]{6,}/i },
   { ruleId: "generic-secret", pattern: /secret\s*[:=]\s*['"][^'"]{6,}/i },
 ];
+
+export interface SecretMatch {
+  ruleId: string;
+  pattern: RegExp;
+}
+
+/**
+ * First matching pattern for one line, or null. The history scanner uses
+ * this on added diff lines so both scanners share exactly one pattern set.
+ * Callers must truncate the line to MAX_LINE_CHARS first (loophole B).
+ */
+export function matchSecretInLine(line: string): SecretMatch | null {
+  for (const { ruleId, pattern } of SECRET_PATTERNS) {
+    if (pattern.test(line)) return { ruleId, pattern };
+  }
+  return null;
+}
 
 const IGNORE_DIRS = ["node_modules", ".git", "dist", ".next", "build", "coverage"];
 const SCAN_EXTENSIONS = [".ts", ".js", ".tsx", ".jsx", ".env", ".json", ".yaml", ".yml", ".sh"];
@@ -138,23 +157,21 @@ export function scanFileCore(filePath: string, ctx: ScanContext): ScanFileOutcom
   lines.forEach((line, idx) => {
     const haystack =
       line.length > MAX_LINE_CHARS ? line.slice(0, MAX_LINE_CHARS) : line;
-    for (const { ruleId, pattern } of SECRET_PATTERNS) {
-      if (pattern.test(haystack)) {
-        const def = rule(ruleId);
-        findings.push(
-          makeFinding({
-            ruleId,
-            scanner: "secrets",
-            severity: def.severity,
-            message: def.title,
-            fix: def.fix,
-            file: rel,
-            line: idx + 1,
-            evidence: redact(haystack, pattern),
-          })
-        );
-        break;
-      }
+    const match = matchSecretInLine(haystack);
+    if (match !== null) {
+      const def = rule(match.ruleId);
+      findings.push(
+        makeFinding({
+          ruleId: match.ruleId,
+          scanner: "secrets",
+          severity: def.severity,
+          message: def.title,
+          fix: def.fix,
+          file: rel,
+          line: idx + 1,
+          evidence: redact(haystack, match.pattern),
+        })
+      );
     }
   });
   return { findings, skippedOversize: false };

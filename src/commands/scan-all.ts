@@ -32,6 +32,7 @@ import {
 // the end, from the CLI layer.
 export async function scanAll(options: {
   ai?: boolean;
+  model?: string | boolean;
   json?: boolean;
   format?: string;
   failOn?: string;
@@ -99,21 +100,31 @@ export async function scanAll(options: {
 
   let aiSummary: string | undefined;
   let aiSkipped = false;
+  let aiSkippedReason: string | undefined;
   if (options.ai && visibleSecrets.findings.length > 0) {
-    const key = process.env["GROQ_API_KEY"];
-    if (!key) {
-      aiSkipped = true;
-    } else {
-      const { analyzeWithAI } = await import("../utils/ai.js");
+    const { aiAvailable, analyzeWithAI, resolveAiSelection, resolveModelFlag, PROVIDER_KEY_ENV } =
+      await import("../utils/ai.js");
+    // --model with no value opens the picker; a string is a provider:model
+    // spec; undefined resolves via env/config/default (see ai.ts).
+    const modelSpec = await resolveModelFlag(options.model);
+    const sel = resolveAiSelection({ model: modelSpec });
+    if (await aiAvailable(sel)) {
       aiSummary = await analyzeWithAI(
         visibleSecrets.findings
           .map((f) => `${rule(f.ruleId).title} in ${f.file ?? ""}:${f.line ?? ""}`)
-          .join("\n")
+          .join("\n"),
+        { model: modelSpec }
       );
+    } else {
+      aiSkipped = true;
+      aiSkippedReason =
+        sel.provider === "ollama"
+          ? "ℹ️  AI insights skipped — Ollama is not running (start it with 'ollama serve')"
+          : `ℹ️  AI insights skipped — no API key for ${sel.provider} (set ${PROVIDER_KEY_ENV[sel.provider]} or use --model ollama:<model>)`;
     }
   }
 
-  await renderScanAllSections(visibleResults, { depth: 2, aiSummary, aiSkipped });
+  await renderScanAllSections(visibleResults, { depth: 2, aiSummary, aiSkipped, aiSkippedReason });
   printScanAllComplete();
   printBaselineNote(bl.suppressed, bl.warnings, baselineDisplayPath(bl));
   printBaselineMessages(bl, false);

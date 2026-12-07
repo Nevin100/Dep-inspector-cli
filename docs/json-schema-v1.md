@@ -1,6 +1,7 @@
 # dep-inspector JSON output — schema v1
 
-Every `dep-inspector` command accepts `--json`. In `--json` mode the CLI
+Every `dep-inspector` command accepts `--json` — except `sbom`, which
+emits CycloneDX, not schema v1. In `--json` mode the CLI
 prints **exactly one JSON object** to stdout and nothing else (spinners and
 banners go to stderr or are suppressed), so `dep-inspector scan:all --json |
 jq .` always works. This fixed the v2.2.x bug where `scan:all --json` printed
@@ -19,9 +20,11 @@ draft-07). `tests/json-schema.test.ts` validates real CLI output against it.
   "version": "2.3.0",
   "command": "scan:all",            // analyze | scan:secrets | scan:docker
                                     // | scan:ci | scan:ports | scan:logs | scan:all
+                                    // | scan:supply (v2.4.0)
   "results": [
     {
       "scanner": "secrets",         // deps | secrets | docker | ci | ports | logs
+                                    // | supply | history (v2.4.0)
       "findings": [ { /* finding, see below */ } ],
       "skipped": "…",               // optional: scanner had nothing to scan
       "durationMs": 42
@@ -78,3 +81,5 @@ Notes:
 `schemaVersion` is 1. It bumps only on a breaking change to this document
 (renamed/removed fields, new required fields). Additive changes (new
 optional fields, new `meta` keys, new ruleIds) do **not** bump it.
+v2.4.0 added the `supply` and `history` scanner values and the
+`scan:supply` command value — additive, so the version stays 1.

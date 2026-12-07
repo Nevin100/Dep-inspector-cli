@@ -1,5 +1,56 @@
 # Changelog
 
+## v2.4.0 — 2026-12-07
+
+### Added
+
+- **Python adapter (first non-JS ecosystem)** — `analyze` now also scans
+  Python projects: `requirements.txt` and `Pipfile.lock` are parsed into
+  the same normalised dependency list as npm, and pinned packages are
+  checked against OSV.dev (`querybatch`, fixed versions enriched from the
+  full vuln entries). Only exact `==` pins get a vulnerability lookup;
+  unpinned packages are listed with a note. No pip package — the tool
+  stays an npm CLI. Python findings use the same severity, baseline,
+  SARIF, and JSON schema v1 as npm findings; `meta.ecosystem` is
+  `"pypi"`. Offline or OSV unreachable → the scan still completes with a
+  note, never a failed scan.
+- **Multi-model AI router** — `src/utils/ai.ts` is now a provider router
+  (Vercel AI SDK): Groq (default, `openai/gpt-oss-120b`), OpenRouter,
+  OpenAI direct, Anthropic direct, and local Ollama (no key). Selection
+  order: `--model` flag > `DEP_INSPECTOR_AI_PROVIDER` /
+  `DEP_INSPECTOR_AI_MODEL` env vars > `.dep-inspector.json` > Groq
+  default. `--ai --model` with no value opens an interactive picker
+  (Ollama first when detected). No key and no local model → the scan runs
+  normally and AI output is skipped with a provider-specific note. Only
+  redacted previews are ever sent to any provider. The `groq-sdk`
+  dependency is gone — Groq now goes through the AI SDK's
+  OpenAI-compatible endpoint.
+- **SBOM export (CycloneDX 1.6)** — `dep-inspector sbom` emits a Software
+  Bill of Materials from the dependency tree (npm + Python, `pkg:npm` /
+  `pkg:pypi` purls), with a `vulnerabilities` section from `npm audit` /
+  OSV.dev. `--output <path>` writes the file; without it, JSON goes to
+  stdout. Exits 3 only when no dependency files exist at all.
+- **`scan:supply`** — audits `preinstall` / `install` / `postinstall`
+  hooks across `node_modules` (HIGH) and the project's own `package.json`
+  scripts (MEDIUM). Symlinked packages are skipped, not followed.
+  Baseline-aware like every other finding command.
+- **`scan:secrets --history`** — runs the existing secret patterns over
+  every commit (`git log --all -p`, streamed natively — no gitleaks
+  install). `--since` bounds large repos (`90d`, `2024-01-01`,
+  `90 days ago`); an invalid `--since` is a usage error (exit 2), because
+  git silently accepts bad dates and returns zero commits. Every finding
+  reports file, commit hash, author, and date; the fix is rotate the key.
+  HIGH history secrets are never baselined, like current-file secrets.
+  Not a git repo / git missing → skipped (exit 3).
+
+### Changed
+
+- JSON schema v1 (additive, version stays 1): `supply` and `history`
+  added to the scanner enums; `scan:supply` added to the command enum.
+  `sbom` is not in the schema — it emits CycloneDX, not schema v1.
+- `scan:secrets` and `scan:all` accept `--model [model]`; `--ai` help text
+  now says BYOK.
+
 ## v2.3.0 — 2026-12-01
 
 > v2.2.2 shipped 2026-12-02; its fixes are included here, listed under
@@ -109,5 +160,5 @@ Fix-and-tests release. No new features.
 ## Not in this release
 
 MCP server, package-manager adapters (pnpm/yarn/bun), `score`,
-CycloneDX SBOM, `scan:supply`, `scan:repo`, watch mode, HTML `--report`,
-TUI, pre-commit hook. See the README's "Not in this release" section.
+`scan:repo`, `scan:env`, watch mode, HTML `--report`, TUI, pre-commit
+hook. See the README's "Not in this release" section.

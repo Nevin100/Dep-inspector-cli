@@ -61,7 +61,7 @@ function printNotes(result: ScanResult): void {
 
 export function renderSecretsTerminal(
   result: ScanResult,
-  opts?: { aiSummary?: string | undefined; aiSkipped?: boolean | undefined }
+  opts?: { aiSummary?: string | undefined; aiSkipped?: boolean | undefined; aiSkippedReason?: string | undefined }
 ): void {
   console.log(chalk.bold.cyan("\n🔐 Secrets Scanner\n"));
 
@@ -95,7 +95,65 @@ export function renderSecretsTerminal(
     console.log(chalk.cyan("\n💡 AI Insights\n") + opts.aiSummary);
   }
   if (opts?.aiSkipped === true) {
-    console.log(chalk.gray("ℹ️  AI insights skipped — GROQ_API_KEY not set"));
+    console.log(
+      chalk.gray(
+        opts.aiSkippedReason ?? "ℹ️  AI insights skipped — GROQ_API_KEY not set"
+      )
+    );
+  }
+  printNotes(result);
+}
+
+// --- history --------------------------------------------------------------
+
+/** Git history secrets (scan:secrets --history). Commit first, code second. */
+export function renderHistoryTerminal(result: ScanResult): void {
+  console.log(chalk.bold.cyan("\n🕰️  Git History Secrets\n"));
+
+  if (result.skipped !== undefined) {
+    console.log(chalk.yellow(`⚠️  ${result.skipped}`));
+    return;
+  }
+
+  if (result.findings.length === 0) {
+    console.log(chalk.green("✅ No secrets in git history!"));
+    printNotes(result);
+    return;
+  }
+
+  const highCount = result.findings.filter((f) => f.severity === "HIGH").length;
+  const medCount = result.findings.filter((f) => f.severity === "MEDIUM").length;
+  console.log(chalk.red(`❌ ${highCount} HIGH`) + "  " + chalk.yellow(`⚠️  ${medCount} MEDIUM`) + "\n");
+
+  for (const f of result.findings) {
+    const meta = (f.meta ?? {}) as Record<string, unknown>;
+    const color = f.severity === "HIGH" ? chalk.red : chalk.yellow;
+    console.log(color(`[${f.severity}] ${f.message}${expiredSuffix(f)}`));
+    console.log(`  File   : ${f.file ?? ""}${f.line ? ":" + f.line : ""}`);
+    console.log(
+      `  Commit : ${String(meta["commit"] ?? "").slice(0, 12)} by ${String(meta["author"] ?? "")} on ${String(meta["date"] ?? "")}`
+    );
+    console.log(`  Fix    : ${f.fix}`);
+    console.log(`  Code   : ${chalk.gray(f.evidence ?? "")}\n`);
+  }
+  printNotes(result);
+}
+
+// --- supply ---------------------------------------------------------------
+
+export function renderSupplyTerminal(result: ScanResult): void {
+  console.log(chalk.bold.cyan("\n📦 Supply-Chain Audit\n"));
+
+  if (result.findings.length === 0) {
+    console.log(chalk.green("✅ No install scripts found!"));
+    printNotes(result);
+    return;
+  }
+
+  for (const f of result.findings) {
+    console.log(severityColor(f.severity)(`[${f.severity}] ${f.message}${expiredSuffix(f)}`));
+    console.log(`  File : ${f.file ?? ""}`);
+    console.log(`  Fix  : ${f.fix}\n`);
   }
   printNotes(result);
 }
@@ -209,6 +267,31 @@ export async function renderDepsTerminal(
     await printTree(tree, "", true, "root", vulnByName, [], 0, opts?.depth);
   }
 
+  // v2.4.0: Python projects have no npm tree — list the parsed packages
+  // instead, with the worst severity per package from the findings.
+  const pythonPackages = (result.data?.["pythonPackages"] as
+    | { name: string; version: string; direct: boolean }[]
+    | undefined) ?? undefined;
+  if (pythonPackages !== undefined) {
+    console.log(chalk.blue.bold("\n🐍 Python dependencies\n"));
+    const sevByPkg = new Map<string, string>();
+    for (const f of result.findings) {
+      const meta = (f.meta ?? {}) as Record<string, unknown>;
+      if (meta["ecosystem"] !== "pypi") continue;
+      const pkg = String(meta["package"] ?? "");
+      const prev = sevByPkg.get(pkg);
+      const rank: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+      if (prev === undefined || (rank[f.severity] ?? 9) < (rank[prev] ?? 9)) {
+        sevByPkg.set(pkg, f.severity);
+      }
+    }
+    for (const p of pythonPackages) {
+      const sev = sevByPkg.get(p.name);
+      const label = `  ${p.name}@${p.version}${p.direct ? "" : " (dev)"}`;
+      console.log(sev ? label + chalk.red(` ❌ ${sev}`) : label);
+    }
+  }
+
   console.log(chalk.red.bold("\n  ⚠️  Vulnerability Analysis\n"));
 
   if (result.findings.length === 0) {
@@ -275,7 +358,7 @@ export function printScanAllBanner(): void {
 
 export async function renderScanAllSections(
   results: ScanResult[],
-  opts?: { depth?: number | undefined; aiSummary?: string | undefined; aiSkipped?: boolean | undefined }
+  opts?: { depth?: number | undefined; aiSummary?: string | undefined; aiSkipped?: boolean | undefined; aiSkippedReason?: string | undefined }
 ): Promise<void> {
   const byScanner = new Map<string, ScanResult>();
   for (const r of results) byScanner.set(r.scanner, r);
@@ -287,6 +370,7 @@ export async function renderScanAllSections(
     renderSecretsTerminal(secrets, {
       aiSummary: opts?.aiSummary,
       aiSkipped: opts?.aiSkipped,
+      aiSkippedReason: opts?.aiSkippedReason,
     });
   }
   const docker = byScanner.get("docker");
