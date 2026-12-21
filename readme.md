@@ -47,6 +47,35 @@ Version 2 transforms `dep-inspector` from a dependency analyzer into a full **De
 
 ---
 
+## Graftcode service (MCP)
+
+dep-inspector's scanners are also available as a **Graftcode** service in
+[`graft/`](graft/README.md). The Graftcode Gateway exposes every public method
+of `DepInspectorService` as a Graft and as an MCP tool, so any MCP client
+(Claude, Cursor, …) can run the scanners directly — no hand-written MCP server.
+
+| Method | What it does |
+| --- | --- |
+| `scanSecrets(content)` | Hard-coded secrets in any text |
+| `scanSupply(packageJsonContent)` | Install-script audit from package.json |
+| `scanDockerfile(content)` | Dockerfile security analysis |
+| `scanCI(content)` | GitHub Actions workflow linting |
+| `generateSBOM(packageJsonContent)` | CycloneDX 1.6 SBOM from package.json |
+| `evaluatePolicy(packageJsonContent, policyJson)` | Policy rules checked against package.json |
+| `score(packageJsonContent)` | 0–100 score from scanner findings |
+
+```bash
+docker build -f graft/Dockerfile -t dep-inspector-graft .
+docker run --rm -p 80:80 dep-inspector-graft
+# MCP: http://localhost:80/mcp · Vision UI: http://localhost:80/GV
+```
+
+Full details, examples and tested status: [`graft/README.md`](graft/README.md).
+
+> Built with Graftcode as part of the Graftcode Impact Programme.
+
+---
+
 ## Installation
 
 ```bash
@@ -277,10 +306,14 @@ count is in the run's `properties.baselineSuppressed`.
 
 ## Not in this release
 
-Plainly, v2.4.0 does **not** include: MCP server, package-manager
-adapters (pnpm/yarn/bun), `score`, `scan:repo`, `scan:env`, watch mode,
-HTML `--report`, TUI, or a pre-commit hook. Those are later releases
-(see Roadmap).
+Plainly, the v2.4.0 CLI release does **not** include: MCP server,
+package-manager adapters (pnpm/yarn/bun), `score`, `scan:repo`,
+`scan:env`, watch mode, HTML `--report`, TUI, or a pre-commit hook.
+Those are later releases (see Roadmap).
+
+Since then, an MCP server and `score` have arrived through the
+[Graftcode service](#graftcode-service-mcp), not as CLI commands. The
+TUI is still not built.
 
 ---
 
