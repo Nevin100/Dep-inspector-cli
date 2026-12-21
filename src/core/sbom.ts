@@ -12,7 +12,16 @@ export interface SbomComponent {
   name: string;
   version: string;
   ecosystem: "npm" | "pypi";
+  /**
+   * The range as declared in a manifest (e.g. "^5.6.2"), when the
+   * component came from package.json content rather than an installed
+   * tree. Emitted as a CycloneDX property, never as the version.
+   */
+  declaredRange?: string;
 }
+
+/** CycloneDX property name carrying a manifest's declared range. */
+export const DECLARED_RANGE_PROPERTY = "dep-inspector:declared-range";
 
 export interface SbomVuln {
   id: string;
@@ -62,6 +71,7 @@ export interface CycloneDxDocument {
     name: string;
     version: string;
     purl: string;
+    properties?: { name: string; value: string }[];
   }[];
   vulnerabilities?: {
     id: string;
@@ -92,6 +102,9 @@ export function buildSbom(input: {
       version: c.version,
       purl: purlFor(c.ecosystem, c.name, c.version),
     };
+    if (c.declaredRange !== undefined) {
+      comp.properties = [{ name: DECLARED_RANGE_PROPERTY, value: c.declaredRange }];
+    }
     components.push(comp);
   }
 

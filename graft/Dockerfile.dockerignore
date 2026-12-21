@@ -1,0 +1,10 @@
+# Used by BuildKit for `docker build -f graft/Dockerfile .` (context = repo root).
+node_modules
+dist
+.git
+.github
+.env
+.env.*
+tests
+coverage
+*.log
