@@ -19,7 +19,7 @@ import type { Finding, ScanContext, ScanResult } from "../types.js";
 import { makeFinding } from "../types.js";
 import { rule } from "../rules.js";
 
-const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"];
+export const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"];
 const MAX_PACKAGES = 2000;
 // Never read a package.json larger than this.
 const MAX_PKG_JSON_BYTES = 1_048_576;
@@ -46,6 +46,36 @@ function toPosixRel(cwd: string, absPath: string): string {
   return path.relative(cwd, absPath).split(path.sep).join("/");
 }
 
+/**
+ * Pure layer-1 check: install scripts declared in a parsed package.json.
+ * Shared by runSupply (disk) and content-mode callers (the Graftcode
+ * service), so both report exactly the same findings.
+ */
+export function rootInstallScriptFindings(pkg: Record<string, unknown>): Finding[] {
+  const findings: Finding[] = [];
+  const scripts = scriptsOf(pkg);
+  for (const name of INSTALL_SCRIPTS) {
+    if (typeof scripts[name] === "string") {
+      const def = rule("supply-root-install-script");
+      findings.push(
+        makeFinding({
+          ruleId: "supply-root-install-script",
+          scanner: "supply",
+          severity: def.severity,
+          message: `Project runs a "${name}" install script`,
+          fix: def.fix,
+          file: "package.json",
+          meta: {
+            script: name,
+            package: typeof pkg["name"] === "string" ? pkg["name"] : "",
+          },
+        })
+      );
+    }
+  }
+  return findings;
+}
+
 export async function runSupply(ctx: ScanContext): Promise<ScanResult> {
   const started = Date.now();
   const findings: Finding[] = [];
@@ -57,27 +87,7 @@ export async function runSupply(ctx: ScanContext): Promise<ScanResult> {
   const rootPkgPath = path.join(ctx.cwd, "package.json");
   const rootPkg = readPackageJson(rootPkgPath);
   if (rootPkg !== null) {
-    const scripts = scriptsOf(rootPkg);
-    for (const name of INSTALL_SCRIPTS) {
-      if (typeof scripts[name] === "string") {
-        const def = rule("supply-root-install-script");
-        findings.push(
-          makeFinding({
-            ruleId: "supply-root-install-script",
-            scanner: "supply",
-            severity: def.severity,
-            message: `Project runs a "${name}" install script`,
-            fix: def.fix,
-            file: "package.json",
-            meta: {
-              script: name,
-              package:
-                typeof rootPkg["name"] === "string" ? rootPkg["name"] : "",
-            },
-          })
-        );
-      }
-    }
+    findings.push(...rootInstallScriptFindings(rootPkg));
   }
 
   // 2. Dependencies with install scripts. Top-level entries only

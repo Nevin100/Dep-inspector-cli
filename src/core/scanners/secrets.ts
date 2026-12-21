@@ -149,6 +149,17 @@ export function scanFileCore(filePath: string, ctx: ScanContext): ScanFileOutcom
   }
   if (content.slice(0, 8192).includes("\0")) return { findings, skippedOversize: false }; // binary
 
+  findings.push(...scanContentForSecrets(content, rel));
+  return { findings, skippedOversize: false };
+}
+
+/**
+ * Pure line scan of an in-memory string — the part of scanFileCore that
+ * needs no disk or git. Used by scanFileCore and by content-mode callers
+ * (the Graftcode service). `file`, when given, is attached to findings.
+ */
+export function scanContentForSecrets(content: string, file?: string): Finding[] {
+  const findings: Finding[] = [];
   const lines = content.split("\n");
 
   // Loophole B: truncate every line to MAX_LINE_CHARS before matching, so
@@ -167,14 +178,14 @@ export function scanFileCore(filePath: string, ctx: ScanContext): ScanFileOutcom
           severity: def.severity,
           message: def.title,
           fix: def.fix,
-          file: rel,
+          ...(file !== undefined ? { file } : {}),
           line: idx + 1,
           evidence: redact(haystack, match.pattern),
         })
       );
     }
   });
-  return { findings, skippedOversize: false };
+  return findings;
 }
 
 export interface WalkOutcome {

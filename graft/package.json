@@ -1,0 +1,16 @@
+{
+  "name": "dep-inspector-graft",
+  "version": "0.1.0",
+  "private": true,
+  "description": "dep-inspector-cli scanners exposed as Graftcode Grafts and MCP tools",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "smoke": "node smoke.js"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "author": "Nevin Bali",
+  "license": "MIT"
+}
