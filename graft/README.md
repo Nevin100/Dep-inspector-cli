@@ -7,9 +7,12 @@ or Graftcode app, with no hand-written MCP server.
 
 > Built with Graftcode as part of the Graftcode Impact Programme.
 
-- **Content in, JSON out.** Every method takes file *content* as a string,
-  never a path on the caller's machine. Every result is a plain
-  JSON-serializable object.
+- **Content in, JSON text out.** Every method takes file *content* as a
+  string, never a path on the caller's machine. Every method returns its
+  result as a **JSON string** (pretty-printed). Over MCP this arrives as the
+  tool's text result; in code, `JSON.parse()` it. Why a string: Graftcode
+  Gateway 1.5.2 returned `<unsupported value>` over MCP for plain-object
+  results (tested 21 Dec 2026).
 - **No new scanner logic.** `index.js` wraps the CLI's own compiled scanners
   in `../dist`, the same code `dep-inspector scan:*` runs.
   `score` and `evaluatePolicy` are new in this service. They live in
@@ -35,15 +38,17 @@ docker run --rm -p 80:80 dep-inspector-graft
 | Check | Result |
 |---|---|
 | Image build (`docker build`) | Passed |
-| Gateway startup | Loads the module (`Completed in 11.6s`), no errors in the log |
-| `/` and `/GV` | Both return HTTP 200 and serve the same Vision page |
+| Gateway startup | Loads the module (`Completed in 11–19s`), no errors in the log |
+| `/` and `/GV` | Both return HTTP 200 and serve the same Vision page. Right after the "ready" log line they returned 404 for a few seconds, then 200. |
 | MCP `initialize` | Works |
 | MCP `tools/list` | Lists all 7 methods, with their JSDoc descriptions and parameters |
+| MCP `tools/call` | All 7 methods return correct results |
 | Errors | Thrown errors come back with `isError: true` and the message |
-| Results | **Known issue:** a method that returns a plain object comes back as `<unsupported value>` |
 
-The fix for the known issue is still open: either return JSON strings, or
-use a return type the Gateway supports.
+**Over MCP, the result is JSON-encoded twice.** The Gateway JSON-encodes
+the string the method returns, so the tool's text is a quoted JSON string.
+`JSON.parse` the text once to get the JSON string, then once more to get the
+object. An LLM client reads it as is.
 
 The Dockerfile has two stages. Stage 1 compiles the TypeScript with
 `npm ci && npm run build`, then prunes dev dependencies. Stage 2 installs the
@@ -62,7 +67,8 @@ node graft/smoke.js          # calls all seven methods with sample input
 
 ## Methods
 
-Each example below shows the call, then a shortened result.
+Each example below shows the call, then a shortened version of the
+**parsed** result, i.e. what `JSON.parse()` of the returned string gives.
 
 ### `scanSecrets(content)`
 Hard-coded secrets in any text: AWS keys, private keys, GitHub, OpenAI, Groq,

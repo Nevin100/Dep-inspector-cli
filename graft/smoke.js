@@ -5,7 +5,13 @@
 //   npm run build && node graft/smoke.js
 // The AWS key below is AWS's documented example key, not a real secret.
 
-const { DepInspectorService: S } = require("./index.js");
+const { DepInspectorService } = require("./index.js");
+
+// Every method returns JSON text (that is what goes over MCP). Parse it
+// here so the printout below can pick fields.
+const S = new Proxy(DepInspectorService, {
+  get: (target, name) => (...args) => JSON.parse(target[name](...args)),
+});
 
 const packageJson = JSON.stringify(
   {
